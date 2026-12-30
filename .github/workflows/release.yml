@@ -17,7 +17,8 @@ jobs:
       - run: |
           # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a -s "-screen 0 1440x960x24" pnpm test
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
+          xvfb-run -a pnpm test
   # a draft until every platform has uploaded: no app is offered a version it cannot download yet
   draft:
     needs: verify
@@ -91,7 +92,8 @@ jobs:
           export ELABOX_APP="$RUNNER_TEMP/packaged/${{ matrix.app }}"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            xvfb-run -a -s "-screen 0 1440x960x24" pnpm vitest run apps/desktop
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
+            xvfb-run -a pnpm vitest run apps/desktop
           else
             pnpm vitest run apps/desktop
           fi

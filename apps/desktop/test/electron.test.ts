@@ -729,9 +729,16 @@ test("only what is near the window is drawn, wherever the sections scroll; what 
   await run(`(() => {
     const real = window.fetch;
     window.fetch = (url, init) => String(init?.body).includes('"method":"papers"') ? Promise.resolve(new Response(${JSON.stringify(answer)})) : real(url, init);
-    document.querySelector(".ProseMirror a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
   })()`);
-  await soon(`document.querySelector(".peek-body")?.textContent.includes("Much.")`, true);
+  await vi.waitFor(
+    async () => {
+      await run(
+        `document.querySelector(".peek-card") || document.querySelector(".ProseMirror a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`,
+      );
+      expect(await run(`document.querySelector(".peek-body")?.textContent.includes("Much.")`)).toBe(true);
+    },
+    { timeout: 20_000, interval: 400 },
+  );
   for (const entered of [false, true]) {
     if (entered)
       await run(

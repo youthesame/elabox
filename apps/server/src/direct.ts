@@ -236,27 +236,41 @@ export function createDirect(d: DirectDeps) {
   }
 
   async function open() {
-    const srv = createServer({ headersTimeout: DECIDE_MS, requestTimeout: DECIDE_MS }, (req, res) => {
-      page(req, res).catch(() => res.destroy());
-    });
-    srv.maxConnections = 256;
-    srv.on("upgrade", (req, socket, head) => {
-      socket.on("error", () => socket.destroy());
-      upgrade(req, socket, head).catch(() => socket.destroy());
-    });
-    try {
-      await new Promise<void>((ok, ko) => {
-        srv.once("error", ko);
-        srv.listen(state.direct().port, ok);
+    const wanted = state.direct().port;
+    for (let tries = wanted === 0 ? 5 : 1; tries > 0; tries--) {
+      const srv = createServer({ headersTimeout: DECIDE_MS, requestTimeout: DECIDE_MS }, (req, res) => {
+        page(req, res).catch(() => res.destroy());
       });
-      server = srv;
-      udp = await answerDiscovery({ port: port(), fp: d.hostFp, name, open: sessions.windowOpen });
-      error = null;
-    } catch (e) {
-      const { code, message } = e as NodeJS.ErrnoException;
-      close();
-      error = code === "EADDRINUSE" ? `ポート ${state.direct().port} はほかのアプリが使っています` : message;
-      return;
+      srv.maxConnections = 256;
+      srv.on("upgrade", (req, socket, head) => {
+        socket.on("error", () => socket.destroy());
+        upgrade(req, socket, head).catch(() => socket.destroy());
+      });
+      try {
+        // Windows lets `[::]` bind a port that HTTP.sys already owns on `0.0.0.0`, which would then steal IPv4 traffic.
+        const chosen = await new Promise<number>((ok, ko) => {
+          const v4 = createServer();
+          v4.once("error", ko);
+          v4.listen(wanted, "0.0.0.0", () => {
+            const p = (v4.address() as AddressInfo).port;
+            v4.close(() => ok(p));
+          });
+        });
+        await new Promise<void>((ok, ko) => {
+          srv.once("error", ko);
+          srv.listen(chosen, ok);
+        });
+        server = srv;
+        udp = await answerDiscovery({ port: chosen, fp: d.hostFp, name, open: sessions.windowOpen });
+        error = null;
+        break;
+      } catch (e) {
+        const { code, message } = e as NodeJS.ErrnoException;
+        if (srv.listening) srv.close();
+        close();
+        error = code === "EADDRINUSE" || code === "EACCES" ? `ポート ${wanted} はほかのアプリが使っています` : message;
+        if (tries === 1) return;
+      }
     }
     const alive = new WeakSet<WebSocket>();
     const asked = new WeakSet<WebSocket>();
