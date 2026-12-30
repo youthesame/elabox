@@ -310,6 +310,14 @@ async function run(
 
   const [cmd = "serve", ...args] = positionals;
   const home = env.HOME || env.USERPROFILE || homedir();
+  const emit = (data: unknown, text: () => void) => (values.json ? out(JSON.stringify(data, null, 2)) : text());
+  function unwrapCas<R extends { ok: true; sha256: string } | { ok: false; conflict: { diskSha256: string } }>(
+    path: string,
+    r: R,
+  ): Extract<R, { ok: true }> {
+    if (!r.ok) fail(`conflict: ${path} changed since --if-sha (now ${r.conflict.diskSha256})`);
+    return r as Extract<R, { ok: true }>;
+  }
 
   if (cmd === "skills") {
     const sub = args[0] ?? "list";
@@ -320,24 +328,18 @@ async function run(
     }
     if (sub === "list") {
       const targets = listSkills(skillOpts);
-      if (values.json) out(JSON.stringify(targets, null, 2));
-      else
+      emit(targets, () => {
         for (const t of targets)
           out(`${t.installed ? (t.managed ? "installed" : "custom   ") : "missing  "}\t${t.path}`);
+      });
       return;
     }
     if (sub === "install") {
       const res = installSkills({ ...skillOpts, replace: values.replace === true });
-      if (values.json) {
-        if (res.skipped.length > 0)
-          fail(`refusing to overwrite unmanaged SKILL.md without --replace: ${res.skipped.join(", ")}`);
-        out(JSON.stringify(res, null, 2));
-        return;
-      }
-      for (const p of res.written) out(`installed ${p}`);
-      if (res.skipped.length > 0) {
+      if (!values.json) for (const p of res.written) out(`installed ${p}`);
+      if (res.skipped.length > 0)
         fail(`refusing to overwrite unmanaged SKILL.md without --replace: ${res.skipped.join(", ")}`);
-      }
+      if (values.json) out(JSON.stringify(res, null, 2));
       return;
     }
     fail(`unknown skills subcommand ${sub} (expected install, list, or get)`);
@@ -366,13 +368,11 @@ async function run(
         folders: [],
         researchRoot,
       };
-      if (values.json) out(JSON.stringify(empty, null, 2));
-      else out("no running elabox GUI for this workspace");
+      emit(empty, () => out("no running elabox GUI for this workspace"));
       return;
     }
     const h = await attached("ui.here", {});
-    if (values.json) out(JSON.stringify(h, null, 2));
-    else printHere(out, h);
+    emit(h, () => printHere(out, h));
     return;
   }
 
@@ -463,64 +463,49 @@ async function run(
       case "status": {
         if (args[0]) {
           const st = await call("publish.status", { path: args[0] });
-          if (values.json) out(JSON.stringify(st, null, 2));
-          else printStatus(out, st);
+          emit(st, () => printStatus(out, st));
           return;
         }
         const notes = await call("notes.list", {});
-        if (values.json) out(JSON.stringify(notes, null, 2));
-        else
+        emit(notes, () => {
           for (const n of notes)
             out(
               `${n.status.padEnd(12)} ${n.entityId === null ? "-" : `${n.entityType}/${n.entityId}`}\t${n.path}\t${n.title}`,
             );
+        });
         return;
       }
       case "read": {
         const o = await call("notes.open", { path: arg(0, "path") });
-        if (values.json) out(JSON.stringify(o, null, 2));
-        else out(o.text.endsWith("\n") ? o.text.slice(0, -1) : o.text);
+        emit(o, () => out(o.text.endsWith("\n") ? o.text.slice(0, -1) : o.text));
         return;
       }
       case "new": {
         const path = arg(0, "path");
         const body = await readTextOption();
-        let created = await call("notes.create", {
+        const created = await call("notes.create", {
           path,
           title: values.title ?? path.replace(/^.*\//, "").replace(/\.md$/, ""),
           entityType: entityType(values.type!),
+          ...(body !== undefined && { body }),
         });
-        if (body) {
-          const saved = await call("notes.save", {
-            path: created.path,
-            text: created.text + body,
-            openSha256: created.sha256,
-          });
-          if (!saved.ok) fail(`conflict while writing initial body (now ${saved.conflict.diskSha256})`);
-          created = await call("notes.open", { path: created.path });
-        }
-        if (values.json) out(JSON.stringify(created, null, 2));
-        else out(created.path);
+        emit(created, () => out(created.path));
         return;
       }
       case "save": {
         const path = arg(0, "path");
         const openSha256 = values["if-sha"] ?? fail("save requires --if-sha <sha256>");
         const text = (await readTextOption()) ?? fail("save requires --text TEXT or --stdin");
-        const r = await call("notes.save", { path, text, openSha256 });
-        if (!r.ok) fail(`conflict: ${path} changed since --if-sha (now ${r.conflict.diskSha256})`);
-        if (values.json) out(JSON.stringify({ path, sha256: r.sha256 }, null, 2));
-        else out(r.sha256);
+        const r = unwrapCas(path, await call("notes.save", { path, text, openSha256 }));
+        emit({ path, sha256: r.sha256 }, () => out(r.sha256));
         return;
       }
       case "append": {
         const path = arg(0, "path");
         const openSha256 = values["if-sha"] ?? fail("append requires --if-sha <sha256>");
         const text = (await readTextOption()) ?? fail("append requires --text TEXT or --stdin");
-        const r = await call("notes.append", { path, text, openSha256 });
-        if (!r.ok) fail(`conflict: ${path} changed since --if-sha (now ${r.conflict.diskSha256})`);
-        if (values.json) out(JSON.stringify({ path: r.path, sha256: r.sha256 }, null, 2));
-        else out(r.sha256);
+        const r = unwrapCas(path, await call("notes.append", { path, text, openSha256 }));
+        emit({ path: r.path, sha256: r.sha256 }, () => out(r.sha256));
         return;
       }
       case "meta": {
@@ -549,50 +534,47 @@ async function run(
           fail(
             "meta requires at least one of --title, --category, --status, --tags, --links, --clear-category, --clear-status",
           );
-        const r = await call("notes.setMeta", { path, meta, openSha256 });
-        if (!r.ok) fail(`conflict: ${path} changed since --if-sha (now ${r.conflict.diskSha256})`);
-        if (values.json) out(JSON.stringify({ path, sha256: r.sha256 }, null, 2));
-        else out(r.sha256);
+        const r = unwrapCas(path, await call("notes.setMeta", { path, meta, openSha256 }));
+        emit({ path, sha256: r.sha256 }, () => out(r.sha256));
         return;
       }
       case "list": {
         const t = entityType(values.type!);
         if (values.refresh) await call("remote.refresh", { entityType: t });
         const rows = await call("remote.list", { entityType: t });
-        if (values.json) out(JSON.stringify(rows, null, 2));
-        else for (const r of rows) out(`${t}/${r.id}\t${r.modifiedAt}\t${r.locked ? "🔒 " : ""}${r.title}`);
+        emit(rows, () => {
+          for (const r of rows) out(`${t}/${r.id}\t${r.modifiedAt}\t${r.locked ? "🔒 " : ""}${r.title}`);
+        });
         return;
       }
       case "view": {
         const { entityType: t, id } = parseRef(arg(0, "experiments|items>/<id"));
         const v = await call("remote.view", { entityType: t, id, refresh: values.refresh });
-        if (values.json) out(JSON.stringify(v, null, 2));
-        else printRemoteView(out, v);
+        emit(v, () => printRemoteView(out, v));
         return;
       }
       case "attachment": {
         const { entityType: t, id } = parseRef(arg(0, "experiments|items>/<id"));
         const uploadId = parseIntArg(arg(1, "uploadId"), "uploadId");
         const f = await call("remote.attachment", { entityType: t, id, uploadId });
-        if (values.json) out(JSON.stringify(f, null, 2));
-        else out(f.path);
+        emit(f, () => out(f.path));
         return;
       }
       case "ref": {
         arg(0, "file");
         const refs: FileRef[] = [];
         for (const f of args) refs.push(await refFile(call, resolve(cwd, f), { note: values.note, copy: values.copy }));
-        if (values.json) out(JSON.stringify(refs, null, 2));
-        else for (const r of refs) out(r.markdown);
+        emit(refs, () => {
+          for (const r of refs) out(r.markdown);
+        });
         return;
       }
       case "attachments": {
         const list = await call("attachments.list", { path: arg(0, "path") });
-        if (values.json) out(JSON.stringify(list, null, 2));
-        else {
+        emit(list, () => {
           for (const l of list.local) out(`local\t${l.relPath}\t${l.size} B\t${l.sha256.slice(0, 12)}`);
           for (const r of list.remote) out(`remote\t#${r.id}\t${r.real_name}\t${r.filesize} B`);
-        }
+        });
         return;
       }
       case "pin": {
@@ -600,31 +582,32 @@ async function run(
           if (args.length > 0 || values.upload !== undefined)
             fail("cannot combine --note with an entry ref or --upload");
           const r = await call("remote.pinNoteLinks", { path: values.note });
-          if (values.json) out(JSON.stringify(r, null, 2));
-          else out(`pinned ${r.targets.length} entries (${r.savedFiles} files saved, ${r.skippedFiles} skipped)`);
+          emit(r, () =>
+            out(`pinned ${r.targets.length} entries (${r.savedFiles} files saved, ${r.skippedFiles} skipped)`),
+          );
           return;
         }
         const { entityType: t, id } = parseRef(arg(0, "experiments|items>/<id"));
         const uploadId = values.upload !== undefined ? parseIntArg(values.upload, "--upload") : undefined;
         const r = await call("remote.pin", { entityType: t, id, ...(uploadId !== undefined && { uploadId }) });
-        if (values.json) out(JSON.stringify(r, null, 2));
-        else
+        emit(r, () =>
           out(
             `pinned ${t}/${id} (${r.savedUploadIds.length} files saved${r.skippedUploads.length ? `, ${r.skippedUploads.length} skipped` : ""})`,
-          );
+          ),
+        );
         return;
       }
       case "unpin": {
         const { entityType: t, id } = parseRef(arg(0, "experiments|items>/<id"));
         const r = await call("remote.unpin", { entityType: t, id });
-        if (values.json) out(JSON.stringify(r, null, 2));
-        else out(`unpinned ${t}/${id}`);
+        emit(r, () => out(`unpinned ${t}/${id}`));
         return;
       }
       case "search": {
         const hits = await call("search", { q: args.join(" ") || fail("missing <query>") });
-        if (values.json) out(JSON.stringify(hits, null, 2));
-        else for (const h of hits) out(`${h.ref}\t${h.title}\n  ${h.snippet}`);
+        emit(hits, () => {
+          for (const h of hits) out(`${h.ref}\t${h.title}\n  ${h.snippet}`);
+        });
         return;
       }
       case "duplicate": {
@@ -634,8 +617,7 @@ async function run(
           id,
           path: arg(1, "dest-path"),
         });
-        if (values.json) out(JSON.stringify(note, null, 2));
-        else out(note.path);
+        emit(note, () => out(note.path));
         return;
       }
       case "steps": {
@@ -664,30 +646,26 @@ async function run(
             });
           }
         }
-        if (values.json) out(JSON.stringify(list, null, 2));
-        else printSteps(out, list);
+        emit(list, () => printSteps(out, list));
         return;
       }
       case "comments": {
         const cs = await call("comments.list", { path: arg(0, "path") });
-        if (values.json) out(JSON.stringify(cs, null, 2));
-        else printComments(out, cs);
+        emit(cs, () => printComments(out, cs));
         return;
       }
       case "review": {
         const path = arg(0, "path");
         if (values.open) {
           const res = await call("ui.openReview", { path });
-          if (values.json) out(JSON.stringify(res, null, 2));
-          else {
+          emit(res, () => {
             printReview(out, res.review, app === null);
             out(res.openedInGui ? "requested review in elabox GUI" : "no GUI window connected — open elabox to review");
-          }
+          });
           return;
         }
         const r = await call("publish.review", { path });
-        if (values.json) out(JSON.stringify(r, null, 2));
-        else printReview(out, r, app === null);
+        emit(r, () => printReview(out, r, app === null));
         return;
       }
       case "publish": {
@@ -706,14 +684,13 @@ async function run(
         await call("publish.approve", { reviewId: r.reviewId, approvalId: randomUUID() });
         await app.outbox.dispatch(app.binding(path)!.id, "tick"); // headless: drain before exiting
         const st = await call("publish.status", { path });
-        if (values.json) out(JSON.stringify(st, null, 2));
-        else printStatus(out, st);
+        emit(st, () => printStatus(out, st));
         return;
       }
       case "mcp": {
         err(`elabox mcp: ${app ? "headless" : `attached to ${socketPath}`}\n`);
         const watcher = app?.watch();
-        await serveMcp(call, stdin, process.stdout);
+        await serveMcp(app ? (m, p) => app.socketCall(m, p) : call, stdin, process.stdout);
         watcher?.close();
         return;
       }

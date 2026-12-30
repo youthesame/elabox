@@ -224,6 +224,16 @@ export function createDirect(d: DirectDeps) {
     refuse("404 Not Found");
   }
 
+  /** Refresh Tailscale eligibility immediately (used by periodic timer and tests). */
+  async function revalidate() {
+    const gen = cfgGen;
+    const st = await tailscaleStatus(run).catch(() => null);
+    if (!st || gen !== cfgGen) return;
+    eligibleNodes =
+      stateOf(st) === "ready" && verifyLogin(st, gen) ? new Set(ownPeers(st).map((p) => p.ID)) : new Set();
+    await sessions.sync();
+  }
+
   function close() {
     timers.forEach(clearInterval);
     timers = [];
@@ -290,17 +300,7 @@ export function createDirect(d: DirectDeps) {
       }, PING_MS),
       setInterval(() => {
         udp?.join();
-        const gen = cfgGen;
-        if (sessions.nodes().length || state.direct().pin)
-          tailscaleStatus(run).then(
-            (st) => {
-              if (gen !== cfgGen) return;
-              eligibleNodes =
-                stateOf(st) === "ready" && verifyLogin(st, gen) ? new Set(ownPeers(st).map((p) => p.ID)) : new Set();
-              void sessions.sync();
-            },
-            () => {}, // no answer decides nothing
-          );
+        if (sessions.nodes().length || state.direct().pin) void revalidate();
       }, TICK_MS),
     ];
   }
@@ -408,15 +408,7 @@ export function createDirect(d: DirectDeps) {
   return {
     handlers,
     nodeAccess: liveNodeAccess,
-    /** Refresh Tailscale eligibility immediately (used by periodic timer and tests). */
-    async revalidate() {
-      const gen = cfgGen;
-      const st = await tailscaleStatus(run).catch(() => null);
-      if (!st || gen !== cfgGen) return;
-      eligibleNodes =
-        stateOf(st) === "ready" && verifyLogin(st, gen) ? new Set(ownPeers(st).map((p) => p.ID)) : new Set();
-      await sessions.sync();
-    },
+    revalidate,
     /** Open the port if the user turned it on (the long-running owner only). */
     start() {
       started = true;

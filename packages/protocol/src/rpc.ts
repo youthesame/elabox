@@ -1,5 +1,5 @@
 import type { ElabCatalogEntry, ElabComment, ElabEntity, ElabStep, ElabUpload, EntityType } from "./elab.ts";
-import type { Phase, StepPhase } from "./kernel.ts";
+import type { Perms, Phase, StepPhase } from "./kernel.ts";
 
 export type NoteStatus =
   | "unpublished"
@@ -29,6 +29,71 @@ export interface NoteSummary {
 /** eLabFTW base visibility levels (`canread_base` / `canwrite_base`) by name, narrowest first. */
 export const VISIBILITY = { owner: 10, "owner+admin": 20, team: 30, account: 40, public: 50 } as const;
 export type VisibilityLevel = keyof typeof VISIBILITY;
+
+const PERM_TARGETS = ["teams", "users", "teamgroups"] as const;
+const permJson = (o: Record<string, unknown>) =>
+  JSON.stringify({ teams: o.teams ?? [], users: o.users ?? [], teamgroups: o.teamgroups ?? [] });
+
+/** An entity's (or base snapshot's) permissions in the canonical form `parsePerms` produces. */
+export function permsOf(e: Partial<Perms>): Perms {
+  const canon = (s: string | undefined) => {
+    try {
+      return permJson(JSON.parse(s ?? "") as Record<string, unknown>);
+    } catch {
+      return String(s);
+    }
+  };
+  return {
+    canread_base: e.canread_base!,
+    canread: canon(e.canread),
+    canwrite_base: e.canwrite_base!,
+    canwrite: canon(e.canwrite),
+  };
+}
+
+/**
+ * Strictly validate note frontmatter `permissions: { canread: P, canwrite: P }`, each `P` an object (or
+ * its JSON string) `{ base: 10|20|30|40|50, teams?: [id], users?: [id], teamgroups?: [id] }`.
+ * Anything else (missing half, unknown key, bad base or id) is `null`, never a silent default.
+ */
+export function parsePerms(v: unknown): Perms | null {
+  const ids = (a: unknown = []) => Array.isArray(a) && a.every((n) => Number.isSafeInteger(n) && n > 0);
+  const one = (x: unknown): [number, string] | null => {
+    try {
+      if (typeof x === "string") x = JSON.parse(x);
+    } catch {
+      return null;
+    }
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    const ok =
+      [10, 20, 30, 40, 50].includes(o.base as number) &&
+      Object.keys(o).every((k) => k === "base" || (PERM_TARGETS as readonly string[]).includes(k)) &&
+      PERM_TARGETS.every((k) => ids(o[k]));
+    return ok ? [o.base as number, permJson(o)] : null;
+  };
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const r = one(o.canread);
+  const w = one(o.canwrite);
+  if (!r || !w || !Object.keys(o).every((k) => k === "canread" || k === "canwrite")) return null;
+  return { canread_base: r[0], canread: r[1], canwrite_base: w[0], canwrite: w[1] };
+}
+
+export const levelOf = (base: number | undefined): VisibilityLevel | undefined =>
+  (Object.keys(VISIBILITY) as VisibilityLevel[]).find((k) => VISIBILITY[k] === base);
+
+export function hasSharedTargets(...jsons: (string | null | undefined)[]): boolean {
+  return jsons.some((j) => {
+    if (!j) return false;
+    try {
+      const o = JSON.parse(j) as Record<string, unknown>;
+      return !!o && typeof o === "object" && PERM_TARGETS.some((k) => Array.isArray(o[k]) && o[k].length > 0);
+    } catch {
+      return false;
+    }
+  });
+}
 
 /** Known fields of the leading YAML frontmatter; unknown keys are never touched. */
 export interface NoteMeta {
@@ -450,7 +515,7 @@ export interface UiRemoteState {
 
 export interface UiReportParams {
   viewId: string;
-  seq?: number;
+  seq: number;
   visible: boolean;
   focused: boolean;
   closed?: boolean;
@@ -503,7 +568,10 @@ export interface RpcMethods {
   "notes.save": { params: { path: string; text: string; openSha256: string }; result: SaveResult };
   "notes.append": { params: { path: string; text: string; openSha256: string }; result: AppendResult };
   /** Without `path`, the note is `YYYY-MM-DD.md` (then `-2`, `-3`…) in the notes folder. */
-  "notes.create": { params: { path?: string; title: string; entityType: EntityType }; result: OpenedNote };
+  "notes.create": {
+    params: { path?: string; title: string; entityType: EntityType; body?: string };
+    result: OpenedNote;
+  };
   /** An eLabFTW entry as an editable local note bound to it; an entry that already has a note opens that note. */
   "notes.checkout": { params: { entityType: EntityType; id: number; path?: string }; result: OpenedNote };
   /** Replace a bound note's body and known metadata with the entry's current version, which becomes its base. */

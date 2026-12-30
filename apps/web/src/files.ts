@@ -10,6 +10,7 @@ export {
   baseName,
   dirName,
   isResearch,
+  joinPath,
   kindOf,
   relPath,
   relRef,
@@ -31,11 +32,6 @@ export const fileKind = (path: string): FileKind =>
           ? "structure"
           : "file";
 
-export const joinPath = (...parts: string[]) =>
-  parts
-    .flatMap((p) => p.split("/"))
-    .filter(Boolean)
-    .join("/");
 export const stem = (path: string) => baseName(path).replace(/\.md$/, "");
 
 export const fmtSize = (n: number) =>

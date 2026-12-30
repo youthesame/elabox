@@ -17,7 +17,6 @@ import {
 import {
   entryRef,
   isLocalRef,
-  joinPath as resolvePath,
   paperId,
   parseFrontmatter,
   readMeta,
@@ -141,19 +140,11 @@ const MAX_SEL_TEXT = 8 * 1024;
 const MAX_SEL_BLOCK = 16 * 1024;
 const SEL_DEBOUNCE_MS = 80;
 
+const UTF8 = new TextEncoder();
+
 function truncateUtf8(s: string, maxBytes: number): { value: string; truncated: boolean } {
-  const enc = new TextEncoder();
-  if (enc.encode(s).length <= maxBytes) return { value: s, truncated: false };
-  let lo = 0;
-  let hi = s.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (enc.encode(s.slice(0, mid)).length <= maxBytes) lo = mid;
-    else hi = mid - 1;
-  }
-  let end = lo;
-  if (end > 0 && s.charCodeAt(end - 1) >= 0xd800 && s.charCodeAt(end - 1) <= 0xdbff) end--;
-  return { value: s.slice(0, end), truncated: true };
+  const { read } = UTF8.encodeInto(s, new Uint8Array(maxBytes));
+  return read === s.length ? { value: s, truncated: false } : { value: s.slice(0, read), truncated: true };
 }
 
 /** Clipboard images arrive as `image.png`; give them a name that says when they were pasted. */
@@ -1201,7 +1192,7 @@ export function NoteEditor({
 
   const attention = summary && attentionText(summary.status);
   const synced = summary?.status === "published" && !save.dirty && save.status === "saved";
-  const files = (meta.attachments ?? []).map((a) => resolvePath(noteDir, a));
+  const files = (meta.attachments ?? []).map((a) => joinPath(noteDir, a));
   const mine = new Set([...files, ...inText.flatMap((l) => fileOf(l) ?? [])].map((f) => f.normalize("NFC")));
   const explicit = meta.links ?? [];
   const links = noteLinks(
@@ -1483,15 +1474,15 @@ export function NoteEditor({
                   ? undefined
                   : (file) => {
                       const had = meta.attachments ?? [];
-                      const removed = had.filter((a) => resolvePath(noteDir, a) === file);
-                      patchMeta({ attachments: had.filter((a) => resolvePath(noteDir, a) !== file) });
+                      const removed = had.filter((a) => joinPath(noteDir, a) === file);
+                      patchMeta({ attachments: had.filter((a) => joinPath(noteDir, a) !== file) });
                       toast(
                         tr(`${baseName(file)} を添付から外しました`, `Removed ${baseName(file)} from the attachments`),
                         {
                           label: tr("元に戻す", "Undo"),
                           run: () => {
                             const cur = latestMeta().attachments ?? [];
-                            const add = removed.filter(() => !cur.some((a) => resolvePath(noteDir, a) === file));
+                            const add = removed.filter(() => !cur.some((a) => joinPath(noteDir, a) === file));
                             if (add.length) patchMeta({ attachments: [...cur, ...add] });
                           },
                         },

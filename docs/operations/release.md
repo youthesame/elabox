@@ -61,7 +61,7 @@ To sign and notarize, set the repository secrets `CSC_LINK`, `CSC_KEY_PASSWORD`,
 
 The workflow (`.github/workflows/release.yml`) then:
 
-1. runs `pnpm check` and `pnpm test`,
+1. runs `pnpm check:static` and `pnpm test`,
 2. creates a draft release named after the version in `apps/desktop/package.json`,
 3. builds the app on macOS, Windows, and Linux, tests each packaged app outside the repository, and uploads the files to the draft,
 4. publishes the draft as a pre-release once all three platforms are done.

@@ -509,6 +509,12 @@ describe("eLabFTW comments and appends (MCP + CLI)", () => {
       code: 1,
       err: expect.stringMatching(/no such note/),
     });
+    expect(
+      await run(
+        ["append", "link.md", "--if-sha", sha256(readFileSync(join(e.root, "pub.md"), "utf8")), "--text", "x", ...ws],
+        creds,
+      ),
+    ).toMatchObject({ code: 1, err: expect.stringMatching(/no such note/) });
 
     const c = mcp(e.root, creds);
     await c.request("initialize", {});
@@ -518,7 +524,7 @@ describe("eLabFTW comments and appends (MCP + CLI)", () => {
     for (const path of [".hidden.md", "link.md", "dir.md", "notes.txt", "../x.md", "missing.md", 42]) {
       const r = await c.tool("comments_list", { path });
       expect(r.isError, String(path)).toBe(true);
-      expect(r.text).toMatch(/not a visible \.md note|path must be a string/);
+      expect(r.text).toMatch(/no such note|hidden or outside path|path must be a string/);
     }
 
     // notes_append: argument types first, then a stale openSha256 never touches the disk
@@ -526,7 +532,7 @@ describe("eLabFTW comments and appends (MCP + CLI)", () => {
     const append = (path: unknown, text: unknown, openSha256: unknown) =>
       c.tool("notes_append", { path, text, openSha256 });
     expect((await append("crlf.md", 1, sha256(CRLF))).text).toBe("text must be a string");
-    expect((await append("crlf.md", "x", null)).text).toBe("openSha256 must be a string");
+    expect((await append("crlf.md", "x", null)).text).toBe("openSha256 must be a 64-char hex sha256");
     expect((await append(["crlf.md"], "x", sha256(CRLF))).text).toBe("path must be a string");
     const stale = await append("crlf.md", "clobber", "0".repeat(64));
     expect(stale).toMatchObject({ isError: true, text: expect.stringMatching(/^conflict: .*now [0-9a-f]{64}/) });
@@ -586,7 +592,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     await expect(sock("companion.open", { id: "files", dir: "" })).rejects.toThrow(/not allowed over the local socket/);
     await expect(sock("companion.installSkill", {})).rejects.toThrow(/not allowed over the local socket/);
     await expect(
-      sock("ui.report", { viewId: "spoof", visible: true, focused: true, note: null, remote: null }),
+      sock("ui.report", { viewId: "spoof", seq: 1, visible: true, focused: true, note: null, remote: null }),
     ).rejects.toThrow(/not allowed over the local socket/);
 
     // Allowed draft step over socket succeeds locally without touching eLabFTW
@@ -624,6 +630,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     // Focused visible view beats unfocused visible view
     await e.app.call("ui.report", {
       viewId: "v-unfocused",
+      seq: 1,
       visible: true,
       focused: false,
       note: { path: "a.md", sha256: "s1", dirty: false, status: "saved", mode: "rich", selection: null },
@@ -631,6 +638,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     });
     await e.app.call("ui.report", {
       viewId: "v-focused",
+      seq: 1,
       visible: true,
       focused: true,
       note: {
@@ -653,6 +661,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     // Background tab (even hidden) holding dirty/conflict state for the same note protects it
     await e.app.call("ui.report", {
       viewId: "v-unfocused",
+      seq: 2,
       visible: false,
       focused: false,
       note: { path: "a.md", sha256: "s1", dirty: true, status: "conflict", mode: "raw", selection: null },
@@ -667,6 +676,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     // must NOT overtake the tab that was most recently focused
     await e.app.call("ui.report", {
       viewId: "v-focused",
+      seq: 2,
       visible: true,
       focused: false,
       note: { path: "a.md", sha256: "s1", dirty: false, status: "saved", mode: "rich", selection: null },
@@ -674,6 +684,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     });
     await e.app.call("ui.report", {
       viewId: "v-older",
+      seq: 1,
       visible: true,
       focused: false,
       note: null,
@@ -687,6 +698,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     });
     await e.app.call("ui.report", {
       viewId: "v-older",
+      seq: 2,
       visible: false,
       focused: false,
       closed: true,
@@ -723,6 +735,7 @@ describe("socket authority boundary, ui.here/openReview, extended CLI, MCP parit
     // Closing the remaining window leaves zero live views -> available: false
     await e.app.call("ui.report", {
       viewId: "v-unfocused",
+      seq: 3,
       visible: false,
       focused: false,
       closed: true,

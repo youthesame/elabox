@@ -1,6 +1,6 @@
-import { posix, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { VISIBILITY, type EntityType, type NoteMeta } from "@elabox/protocol";
+import pkg from "../package.json" with { type: "json" };
 import type { RpcCaller } from "./client.ts";
 import { refFile } from "./ref.ts";
 
@@ -64,14 +64,6 @@ async function cas<R extends { ok: true; sha256: string } | { ok: false; conflic
   return res as Extract<R, { ok: true }>;
 }
 
-/** `path` must name a visible `.md` file of the notes folder (no dotfiles, `.elabox`, symlinks or directories). */
-async function visibleNote(call: RpcCaller, path: unknown): Promise<string> {
-  if (typeof path !== "string") throw new Error("path must be a string");
-  const clean = posix.normalize(path.split(sep).join("/")); // `./pub.md` names `pub.md`; anything escaping or hidden stays unmatched
-  if (!(await call("notes.list", {})).some((n) => n.path === clean)) throw new Error(`not a visible .md note: ${path}`);
-  return clean;
-}
-
 export const TOOLS: Tool[] = [
   tool(
     "here",
@@ -99,35 +91,27 @@ export const TOOLS: Tool[] = [
     "Read a local note: text, sha256 (pass it back as openSha256 when saving), frontmatter meta, status summary and referenced assets.",
     { path: PATH },
     ["path"],
-    async (a, call) => call("notes.open", { path: await visibleNote(call, a.path) }),
+    (a, call) => call("notes.open", { path: a.path }),
   ),
   tool(
     "notes_create",
     "Create a new local .md draft note (optionally with an initial Markdown body). It is never published by this tool.",
     { path: PATH, title: { type: "string" }, entityType: ENTITY, body: { type: "string" } },
     ["path", "title"],
-    async (a, call) => {
-      const o = await call("notes.create", {
+    (a, call) =>
+      call("notes.create", {
         path: a.path,
         title: a.title,
         entityType: (a.entityType ?? "experiments") as EntityType,
-      });
-      if (!a.body) return o;
-      await cas(call("notes.save", { path: o.path, text: o.text + a.body, openSha256: o.sha256 }));
-      return call("notes.open", { path: o.path });
-    },
+        ...(a.body !== undefined && { body: a.body }),
+      }),
   ),
   tool(
     "notes_save",
     "Replace a note's full text. Compare-and-swap: refused when the file no longer matches openSha256 (e.g. a concurrent GUI edit).",
     { path: PATH, text: { type: "string" }, openSha256: SHA },
     ["path", "text", "openSha256"],
-    async (a, call) => {
-      if (typeof a.text !== "string") throw new Error("text must be a string");
-      if (typeof a.openSha256 !== "string" || !/^[0-9a-f]{64}$/.test(a.openSha256))
-        throw new Error("openSha256 must be a 64-char hex sha256");
-      return cas(call("notes.save", { path: await visibleNote(call, a.path), text: a.text, openSha256: a.openSha256 }));
-    },
+    (a, call) => cas(call("notes.save", { path: a.path, text: a.text, openSha256: a.openSha256 })),
   ),
   tool(
     "notes_append",
@@ -146,17 +130,7 @@ export const TOOLS: Tool[] = [
     "Update known frontmatter keys (title, date, category, status, tags, links, read, write, attachments); unknown keys and the body are kept. Compare-and-swap like notes_save.",
     { path: PATH, meta: META, openSha256: SHA },
     ["path", "meta", "openSha256"],
-    async (a, call) => {
-      if (typeof a.openSha256 !== "string" || !/^[0-9a-f]{64}$/.test(a.openSha256))
-        throw new Error("openSha256 must be a 64-char hex sha256");
-      return cas(
-        call("notes.setMeta", {
-          path: await visibleNote(call, a.path),
-          meta: a.meta as NoteMeta,
-          openSha256: a.openSha256,
-        }),
-      );
-    },
+    (a, call) => cas(call("notes.setMeta", { path: a.path, meta: a.meta as NoteMeta, openSha256: a.openSha256 })),
   ),
   tool(
     "search",
@@ -225,21 +199,21 @@ export const TOOLS: Tool[] = [
     "Pin the eLabFTW entry bound to a note and all entries listed in its frontmatter links for offline access.",
     { path: PATH },
     ["path"],
-    async (a, call) => call("remote.pinNoteLinks", { path: await visibleNote(call, a.path) }),
+    (a, call) => call("remote.pinNoteLinks", { path: a.path }),
   ),
   tool(
     "attachments_list",
     "List local referenced assets and remote eLabFTW uploads for a note.",
     { path: PATH },
     ["path"],
-    async (a, call) => call("attachments.list", { path: await visibleNote(call, a.path) }),
+    (a, call) => call("attachments.list", { path: a.path }),
   ),
   tool(
     "steps_list",
     "List a note's Steps: published ones (id) and local drafts (localIndex).",
     { path: PATH },
     ["path"],
-    async (a, call) => call("steps.list", { path: await visibleNote(call, a.path) }),
+    (a, call) => call("steps.list", { path: a.path }),
   ),
   tool(
     "steps_add_local",
@@ -257,13 +231,10 @@ export const TOOLS: Tool[] = [
         throw new Error(
           `Step ${a.id} is published on eLabFTW; toggling it changes the record, so a human must confirm it in the elabox window.`,
         );
-      const path = await visibleNote(call, a.path);
-      if (typeof a.body === "string") return call("steps.addLocal", { path, body: a.body, draft: true });
+      if (typeof a.body === "string") return call("steps.addLocal", { path: a.path, body: a.body, draft: true });
       if (typeof a.localIndex !== "number" || typeof a.finished !== "boolean")
         throw new Error("pass body (to add a draft Step) or localIndex + finished (to toggle one)");
-      if (!(await call("steps.list", { path })).some((s) => s.id === null && s.localIndex === a.localIndex))
-        throw new Error(`no local draft Step ${a.localIndex}`);
-      return call("steps.set", { path, id: null, localIndex: a.localIndex, finished: a.finished });
+      return call("steps.set", { path: a.path, id: null, localIndex: a.localIndex, finished: a.finished });
     },
   ),
   tool(
@@ -271,14 +242,10 @@ export const TOOLS: Tool[] = [
     "List the eLabFTW comments on a note's entry (read-only; [] while the note is unpublished).",
     { path: PATH },
     ["path"],
-    async (a, call) => call("comments.list", { path: await visibleNote(call, a.path) }),
+    (a, call) => call("comments.list", { path: a.path }),
   ),
-  tool(
-    "publish_status",
-    "Read the Outbox / Publish status of a local note.",
-    { path: PATH },
-    ["path"],
-    async (a, call) => call("publish.status", { path: await visibleNote(call, a.path) }),
+  tool("publish_status", "Read the Outbox / Publish status of a local note.", { path: PATH }, ["path"], (a, call) =>
+    call("publish.status", { path: a.path }),
   ),
   tool(
     "publish_dry_run",
@@ -286,13 +253,7 @@ export const TOOLS: Tool[] = [
     { path: PATH },
     ["path"],
     async (a, call) => {
-      const {
-        reviewId: _id,
-        bodyHtml: _html,
-        ...dryRun
-      } = await call("publish.review", {
-        path: await visibleNote(call, a.path),
-      });
+      const { reviewId: _id, bodyHtml: _html, ...dryRun } = await call("publish.review", { path: a.path });
       return dryRun;
     },
   ),
@@ -302,7 +263,7 @@ export const TOOLS: Tool[] = [
     { path: PATH },
     ["path"],
     async (a, call) => {
-      const { review, openedInGui } = await call("ui.openReview", { path: await visibleNote(call, a.path) });
+      const { review, openedInGui } = await call("ui.openReview", { path: a.path });
       const { reviewId: _id, bodyHtml: _html, ...dryRun } = review;
       return { ...dryRun, openedInGui };
     },
@@ -326,7 +287,7 @@ async function answer(call: RpcCaller, m: Msg): Promise<unknown> {
       return {
         protocolVersion: typeof p.protocolVersion === "string" ? p.protocolVersion : PROTOCOL_VERSION,
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: "elabox", version: "0.1.0-alpha.1" },
+        serverInfo: { name: "elabox", version: pkg.version },
         instructions:
           "Local eLabFTW notes for experiments and resources. Your edits stay local drafts; a human reviews and approves every Publish.",
       };

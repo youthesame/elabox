@@ -79,7 +79,7 @@ function useReport(host: boolean, viewId: string, note: UiReportParams["note"], 
     visible: document.visibilityState !== "hidden",
     focused: document.hasFocus(),
   }));
-  const payload = useMemo<UiReportParams>(
+  const payload = useMemo<Omit<UiReportParams, "seq">>(
     () => ({ viewId, visible: win.visible, focused: win.visible && win.focused, note, remote }),
     [viewId, win, note, remote],
   );
@@ -88,7 +88,7 @@ function useReport(host: boolean, viewId: string, note: UiReportParams["note"], 
   const last = useRef<string | null>(null);
   const seq = useRef(0);
   const send = useCallback(
-    (p: UiReportParams, opts?: { keepalive?: boolean }, key?: string) =>
+    (p: Omit<UiReportParams, "seq">, opts?: { keepalive?: boolean }, key?: string) =>
       void rpc("ui.report", { ...p, seq: ++seq.current }, opts).catch(() => {
         if (key && last.current === key) last.current = null;
       }),

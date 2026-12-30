@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { VISIBILITY, type ElabEntity, type NoteMeta, type Perms, type VisibilityLevel } from "@elabox/protocol";
+import { permsOf, VISIBILITY, type ElabEntity, type NoteMeta, type Perms } from "@elabox/protocol";
 import type { BaseSnapshot, LocalSlotSnap } from "./store.ts";
 
 export const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
@@ -98,57 +98,6 @@ export const fingerprint = (e: ElabEntity) =>
   `${contentFp(e)}:${sha256(JSON.stringify([e.canread_base, e.canread, e.canwrite_base, e.canwrite]))}`;
 
 type PermFields = Partial<Pick<ElabEntity, "canread_base" | "canread" | "canwrite_base" | "canwrite">>;
-/** Canonical 6.0.9 visibility JSON: exactly `{"teams":[…],"users":[…],"teamgroups":[…]}`. */
-const permJson = (o: Record<string, unknown>) =>
-  JSON.stringify({ teams: o.teams ?? [], users: o.users ?? [], teamgroups: o.teamgroups ?? [] });
-
-/** An entity's (or base snapshot's) permissions in the canonical form `parsePerms` produces. */
-export function permsOf(e: PermFields): Perms {
-  const canon = (s: string | undefined) => {
-    try {
-      return permJson(JSON.parse(s ?? "") as Record<string, unknown>);
-    } catch {
-      return String(s);
-    }
-  };
-  return {
-    canread_base: e.canread_base!,
-    canread: canon(e.canread),
-    canwrite_base: e.canwrite_base!,
-    canwrite: canon(e.canwrite),
-  };
-}
-
-/**
- * Strictly validate note frontmatter `permissions: { canread: P, canwrite: P }`, each `P` an object (or
- * its JSON string) `{ base: 10|20|30|40|50, teams?: [id], users?: [id], teamgroups?: [id] }`.
- * Anything else (missing half, unknown key, bad base or id) is `null`, never a silent default.
- */
-export function parsePerms(v: unknown): Perms | null {
-  const ids = (a: unknown = []) => Array.isArray(a) && a.every((n) => Number.isSafeInteger(n) && n > 0);
-  const one = (x: unknown): [number, string] | null => {
-    try {
-      if (typeof x === "string") x = JSON.parse(x);
-    } catch {
-      return null;
-    }
-    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
-    const o = x as Record<string, unknown>;
-    const ok =
-      [10, 20, 30, 40, 50].includes(o.base as number) &&
-      Object.keys(o).every((k) => ["base", "teams", "users", "teamgroups"].includes(k)) &&
-      ids(o.teams) &&
-      ids(o.users) &&
-      ids(o.teamgroups);
-    return ok ? [o.base as number, permJson(o)] : null;
-  };
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const o = v as Record<string, unknown>;
-  const r = one(o.canread);
-  const w = one(o.canwrite);
-  if (!r || !w || !Object.keys(o).every((k) => k === "canread" || k === "canwrite")) return null;
-  return { canread_base: r[0], canread: r[1], canwrite_base: w[0], canwrite: w[1] };
-}
 
 /** Whether `me` may edit an entry. Locked entries are never written, whoever owns them. */
 export function canWrite(
@@ -178,9 +127,6 @@ export function visibilityPerms(meta: NoteMeta, cur: PermFields | null): Perms |
   };
   return cur && JSON.stringify(next) === JSON.stringify(from) ? null : next;
 }
-
-export const levelOf = (base: number | undefined): VisibilityLevel | undefined =>
-  (Object.keys(VISIBILITY) as VisibilityLevel[]).find((k) => VISIBILITY[k] === base);
 
 export function snapshot(e: ElabEntity, localSlots: LocalSlotSnap[] = []): BaseSnapshot {
   return {

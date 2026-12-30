@@ -27,14 +27,18 @@ import {
   allowedRemotely,
   extraFields,
   fingerprint as keyFingerprint,
+  hasSharedTargets,
   initState as initKernel,
   isAssetRead,
+  levelOf,
   limiter,
   MAX_CARDS,
   MAX_PAPERS,
   MAX_CHUNK,
   MAX_FILE,
   newIdentity,
+  parsePerms,
+  permsOf,
   rawPublic,
   SOCKET_METHODS,
   wallHere,
@@ -103,9 +107,6 @@ import {
   entityLinks,
   entityTags,
   fingerprint,
-  levelOf,
-  parsePerms,
-  permsOf,
   sha256,
   snapshot,
   visibilityPerms,
@@ -226,7 +227,7 @@ const ON_NOTE = new Set<RpcMethod>([
   "history.seal",
 ]);
 const ENTRY_OR_NOTE = new Set<RpcMethod>(["comments.list", "comments.add"]);
-const CAS = new Set<RpcMethod>(["notes.save", "notes.setMeta", "notes.delete", "notes.pull"]);
+const CAS = new Set<RpcMethod>(["notes.save", "notes.append", "notes.setMeta", "notes.delete", "notes.pull"]);
 
 /** The key every other device knows this host by, made once. */
 export async function hostIdentity(state: StateStore) {
@@ -755,10 +756,6 @@ export async function createApp(cfg: AppConfig) {
   function proxied(t: EntityType, e: ElabEntity): string {
     return proxiedHtml(t, e.id, renderedHtml(e) ?? "", e.uploads ?? []) ?? "";
   }
-
-  /** The entity's live Steps (embedded in a detail GET on 6.0.9; fetched when absent). */
-  const remoteSteps = async (t: EntityType, e: ElabEntity): Promise<ElabStep[]> =>
-    Array.isArray(e.steps) ? e.steps : ((await client.request("GET", `${t}/${e.id}/steps`)).json as ElabStep[]);
 
   /** eLabFTW 6.0.9 stores a POSTed Step body with line breaks as spaces, trimmed, `Untitled` if empty. */
   const stepBody = (body: string) => body.replace(/\r\n|\r|\n/g, " ").trim() || "Untitled";
@@ -1517,15 +1514,15 @@ export async function createApp(cfg: AppConfig) {
     },
     "ui.report": async (p) => {
       if (!p || typeof p.viewId !== "string" || !p.viewId) throw new Error("viewId is required");
+      if (typeof p.seq !== "number" || !Number.isFinite(p.seq)) throw new Error("seq must be a finite number");
       const now = Date.now();
       pruneViews(now);
       const prev = views.get(p.viewId);
-      const seq = typeof p.seq === "number" && Number.isFinite(p.seq) ? p.seq : (prev?.seq ?? 0) + 1;
-      if (prev && typeof p.seq === "number" && seq <= prev.seq) return { ok: true };
+      if (prev && p.seq <= prev.seq) return { ok: true };
       views.set(p.viewId, {
         seenAt: now,
         focusedAt: p.focused && !p.closed ? now : (prev?.focusedAt ?? 0),
-        seq,
+        seq: p.seq,
         closed: p.closed === true,
         report: p,
       });
@@ -1679,20 +1676,15 @@ export async function createApp(cfg: AppConfig) {
       return open(path);
     },
     "notes.append": async ({ path: raw, text: appendText, openSha256 }) => {
-      if (typeof raw !== "string") throw new Error("path must be a string");
-      if (typeof appendText !== "string") throw new Error("text must be a string");
-      if (typeof openSha256 !== "string") throw new Error("openSha256 must be a string");
-      if (!/^[0-9a-f]{64}$/.test(openSha256)) throw new Error("openSha256 must be a 64-char hex sha256");
-      const clean = visiblePath(raw);
-      ws.abs(clean);
-      if (!(await ws.notes()).includes(clean)) throw new Error(`not a visible .md note: ${raw}`);
-      const { res, nextText } = await ws.append(clean, appendText, openSha256);
-      const out = saved(clean, nextText, res);
-      return out.ok ? { ok: true, path: clean, sha256: out.sha256 } : out;
+      const path = await existingNote(raw);
+      const { res, nextText } = await ws.append(path, appendText, openSha256);
+      const out = saved(path, nextText, res);
+      return out.ok ? { ok: true, path, sha256: out.sha256 } : out;
     },
-    "notes.create": async ({ path: raw, title, entityType }) => {
+    "notes.create": async ({ path: raw, title, entityType, body }) => {
       // the title lives in the frontmatter only (the editor shows it as the page title, not as a body heading)
-      const note = title ? `---\ntitle: ${JSON.stringify(title)}\n---\n\n` : "";
+      const front = title ? `---\ntitle: ${JSON.stringify(title)}\n---\n\n` : "";
+      const note = body ? `${front}${body}` : front;
       for (;;) {
         const path = raw === undefined ? await freePath(today()) : notePath(raw);
         try {
@@ -1701,6 +1693,7 @@ export async function createApp(cfg: AppConfig) {
           if (raw !== undefined || !(await ws.exists(path))) throw e;
           continue; // another new note took the generated name first
         }
+        if (body) await recordClaim(path, readMeta(note));
         return open(path);
       }
     },
@@ -2147,7 +2140,7 @@ export async function createApp(cfg: AppConfig) {
               .filter((s): s is typeof s & { remoteStepId: number } => s.remoteStepId !== null)
               .map((s) => ({ ordinal: s.ordinal, stepId: s.remoteStepId, body: s.body, finished: s.finished }));
       // a linked Step is only toggled when it is still the Step the reviewer sees (id AND body)
-      const liveSteps = remote && stepGoals.length ? await remoteSteps(b.entityType, remote) : [];
+      const liveSteps = remote?.steps ?? [];
       for (const g of stepGoals) {
         const st = liveSteps.find((x) => x.id === g.stepId);
         if (!st) blockers.push(`step "${g.body}" no longer exists remotely`);
@@ -2254,12 +2247,7 @@ export async function createApp(cfg: AppConfig) {
         (_t, n: string) => `/review-asset/${reviewId}/${n}`,
       );
       const effectivePerms = perms ?? (remote ? permsOf(remote) : null);
-      const sharedPerms = effectivePerms
-        ? [effectivePerms.canread, effectivePerms.canwrite].some((j) => {
-            const o = JSON.parse(j) as { teams?: unknown[]; users?: unknown[]; teamgroups?: unknown[] };
-            return Boolean(o.teams?.length || o.users?.length || o.teamgroups?.length);
-          })
-        : false;
+      const sharedPerms = effectivePerms ? hasSharedTargets(effectivePerms.canread, effectivePerms.canwrite) : false;
       const review: PublishReview = {
         reviewId,
         path,
@@ -2457,7 +2445,10 @@ export async function createApp(cfg: AppConfig) {
   async function checked(method: RpcMethod, raw: unknown): Promise<Record<string, unknown>> {
     const p = { ...(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) } as Record<string, unknown>;
     if (ON_NOTE.has(method) && !(ENTRY_OR_NOTE.has(method) && "entityType" in p)) p.path = await existingNote(p.path);
-    if (method === "notes.save" && typeof p.text !== "string") throw new Error("text must be a string");
+    if ((method === "notes.save" || method === "notes.append") && typeof p.text !== "string")
+      throw new Error("text must be a string");
+    if (method === "notes.create" && p.body !== undefined && typeof p.body !== "string")
+      throw new Error("body must be a string");
     if (method === "notes.setMeta" && (!p.meta || typeof p.meta !== "object" || Array.isArray(p.meta)))
       throw new Error("meta must be an object");
     if (

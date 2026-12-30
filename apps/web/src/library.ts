@@ -1,6 +1,9 @@
 import { entryRef } from "@elabox/notemd";
 import {
   VISIBILITY,
+  hasSharedTargets,
+  levelOf,
+  parsePerms,
   wallOn,
   type AssetRef,
   type ElabCatalogEntry,
@@ -410,7 +413,7 @@ export const WHO: Record<VisibilityLevel, Words> = {
   public: ["誰でも", "Anyone"],
 };
 export const LEVELS = Object.keys(VISIBILITY) as VisibilityLevel[];
-export const levelName = (base: number) => LEVELS.find((l) => VISIBILITY[l] === base) ?? "owner";
+export const levelName = (base: number): VisibilityLevel => levelOf(base) ?? "owner";
 export const visibilityText = (read: VisibilityLevel, write: VisibilityLevel, shared = false) => {
   const base =
     read === "owner"
@@ -421,49 +424,16 @@ export const visibilityText = (read: VisibilityLevel, write: VisibilityLevel, sh
   return shared ? tr(`${base}・個別共有あり`, `${base} · Shared individually`) : base;
 };
 
-const EXTRA_TARGETS = ["teams", "users", "teamgroups"] as const;
-
-export function hasSharedTargets(...jsons: (string | null | undefined)[]): boolean {
-  return jsons.some((j) => {
-    if (!j) return false;
-    try {
-      const o = JSON.parse(j) as Record<string, unknown>;
-      return !!o && typeof o === "object" && EXTRA_TARGETS.some((k) => Array.isArray(o[k]) && o[k].length > 0);
-    } catch {
-      return false;
-    }
-  });
-}
-
 export type RawVisibility = { read: VisibilityLevel; write: VisibilityLevel; shared: boolean } | "invalid";
 
 /** Effective visibility declared via raw frontmatter `permissions:`, or `null` when `permissions` is absent. */
 export function rawVisibility(raw: Record<string, unknown>): RawVisibility | null {
   if (!Object.hasOwn(raw, "permissions")) return null;
-  const v = raw.permissions;
-  const ids = (a: unknown = []) => Array.isArray(a) && a.every((n) => Number.isSafeInteger(n) && (n as number) > 0);
-  const half = (x: unknown): { base: number; shared: boolean } | null => {
-    try {
-      if (typeof x === "string") x = JSON.parse(x);
-    } catch {
-      return null;
-    }
-    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
-    const o = x as Record<string, unknown>;
-    const ok =
-      [10, 20, 30, 40, 50].includes(o.base as number) &&
-      Object.keys(o).every((k) => ["base", ...EXTRA_TARGETS].includes(k)) &&
-      EXTRA_TARGETS.every((k) => ids(o[k]));
-    if (!ok) return null;
-    return {
-      base: o.base as number,
-      shared: EXTRA_TARGETS.some((k) => Array.isArray(o[k]) && (o[k] as unknown[]).length > 0),
-    };
+  const p = parsePerms(raw.permissions);
+  if (!p) return "invalid";
+  return {
+    read: levelName(p.canread_base),
+    write: levelName(p.canwrite_base),
+    shared: hasSharedTargets(p.canread, p.canwrite),
   };
-  if (!v || typeof v !== "object" || Array.isArray(v)) return "invalid";
-  const o = v as Record<string, unknown>;
-  const r = half(o.canread);
-  const w = half(o.canwrite);
-  if (!r || !w || !Object.keys(o).every((k) => k === "canread" || k === "canwrite")) return "invalid";
-  return { read: levelName(r.base), write: levelName(w.base), shared: r.shared || w.shared };
 }
