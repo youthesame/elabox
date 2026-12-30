@@ -1,9 +1,11 @@
 packages:
   - apps/*
   - packages/*
+minimumReleaseAge: 1440
 allowBuilds:
   electron-winstaller: false # only for Squirrel.Windows; the installer is NSIS
   esbuild: true
   workerd: true
 overrides:
   "@napi-rs/canvas": "-" # 30 MB of native code pdf.js only uses under Node
+  https-proxy-agent: 7.0.6
