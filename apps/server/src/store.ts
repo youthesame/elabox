@@ -849,7 +849,29 @@ export class StateStore extends Sqlite {
       this.sql(`DELETE FROM offline_pin_file WHERE ${PIN_KEY}`).run(baseUrl, scope, t, id);
     });
   }
+
+  /** Account-bound view over the `(baseUrl, scope)`-keyed tables. */
+  scoped(baseUrl: string, scope: string) {
+    return {
+      binding: (notePath: string) => this.binding(baseUrl, scope, notePath),
+      bindingByEntity: (entityType: EntityType, entityId: number) =>
+        this.bindingByEntity(baseUrl, scope, entityType, entityId),
+      bindingIds: () => this.bindingIds(baseUrl, scope),
+      bindings: () => this.bindings(baseUrl, scope),
+      createBinding: (notePath: string, entityType: EntityType, entityId: number | null = null) =>
+        this.createBinding(notePath, baseUrl, scope, entityType, entityId),
+      pins: () => this.pins(baseUrl, scope),
+      pinIds: (t: EntityType) => this.pinIds(baseUrl, scope, t),
+      pin: (t: EntityType, id: number) => this.pin(baseUrl, scope, t, id),
+      pinFiles: (t: EntityType, id: number) => this.pinFiles(baseUrl, scope, t, id),
+      putPin: (t: EntityType, e: ElabEntity, pinnedAt: string, files: PinFileRow[]) =>
+        this.putPin(baseUrl, scope, t, e, pinnedAt, files),
+      deletePin: (t: EntityType, id: number) => this.deletePin(baseUrl, scope, t, id),
+    };
+  }
 }
+
+export type ScopedState = ReturnType<StateStore["scoped"]>;
 
 type CachedEntity = ElabEntity & { _detailFresh?: boolean };
 

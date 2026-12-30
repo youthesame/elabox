@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { extname, isAbsolute, join, posix, sep } from "node:path";
+import { extname, isAbsolute, join, posix } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import type { Socket } from "node:net";
@@ -7,16 +7,12 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
   compile,
-  decodeAttr,
   excerpt,
-  htmlToMarkdown,
   IMAGE_RE,
   isResearch,
   paperId,
   parseFrontmatter,
   readMeta,
-  relPath,
-  relRef,
   RESEARCH,
   researchFolders,
   setMeta,
@@ -25,95 +21,77 @@ import {
 } from "@elabox/notemd";
 import {
   allowedRemotely,
-  blockerText,
   extraFields,
   fingerprint as keyFingerprint,
-  hasSharedTargets,
   initState as initKernel,
   isAssetRead,
   levelOf,
   limiter,
   MAX_CARDS,
   MAX_PAPERS,
-  MAX_CHUNK,
-  MAX_FILE,
   newIdentity,
   parsePerms,
-  permsOf,
   rawPublic,
   SOCKET_METHODS,
   wallHere,
-  wallMinute,
-  type Approval,
-  type AssetBytes,
   type AssetRef,
-  type AttachmentPlanRow,
-  type Booking,
   type Bytes,
   type Card,
   type CardRef,
   type CompanionApp,
   type CompanionStatus,
   type DeviceAccess,
-  type DraftStep,
   type ElabCatalogEntry,
   type ElabEntity,
   type ElabRevision,
   type ElabStep,
   type EntityType,
-  type FieldDiff,
-  type FilePeek,
   type NoteMeta,
   type NoteStatus,
   type NoteSummary,
   type OpenedNote,
-  type Perms,
-  type PinResult,
-  type PublishBlocker,
-  type PublishFields,
-  type PublishReview,
-  type PublishStatus,
   type RemoteView,
   type RpcMethod,
   type RpcMethods,
   type SaveResult,
   type ServerEvent,
-  type StepGoal,
   type StepView,
-  type UiHere,
-  type UiReportParams,
-  type UploadResult,
   type VersionKind,
 } from "@elabox/protocol";
+import { createAssets } from "./assets.ts";
+import { createBookings } from "./bookings.ts";
 import { detectCompanions, launchCompanion, mcpAttachCommand } from "./companions.ts";
 import { configFile, readUserConfig, writeUserConfig } from "./config.ts";
+import { createDirect, nodeAccess } from "./direct.ts";
 import { assertEntityType, assertId, ElabClient, HttpError, LostResponse } from "./elab.ts";
 import { FigureWatch, FRESH_RE, freshFolders } from "./figures.ts";
 import { step } from "./kernel.ts";
-import { createDirect, nodeAccess } from "./direct.ts";
-import { office } from "./office.ts";
-import { officePages } from "./officePages.ts";
-import { attachmentExt, OfflineFiles } from "./offline.ts";
+import { OfflineFiles } from "./offline.ts";
 import { Outbox } from "./outbox.ts";
 import { paperLookup } from "./paper.ts";
-import { MAX_PEEK, peekFile } from "./peek.ts";
 import { createRelay } from "./relay.ts";
+import { asIs, createReview, entryMeta, type PinnedReviewAsset } from "./review.ts";
 import { createSessions } from "./sessions.ts";
 import { installSkills, listSkills } from "./skills.ts";
-import { IndexStore, StateStore, type Account, type BindingRow, type LocalSlotSnap, type PinFileRow } from "./store.ts";
+import { IndexStore, StateStore, type Account, type BindingRow } from "./store.ts";
 import { tailscaleCli, type Ends, type TailscaleRunner } from "./tailscale.ts";
 import type { Net } from "./transport.ts";
 import {
   canWrite,
   claimLock,
-  entityLinks,
   entityTags,
   fingerprint,
+  LINK_RE,
+  noteDirOf,
+  proxiedHtml,
+  renderedHtml,
   sha256,
   snapshot,
-  visibilityPerms,
+  titleOf,
+  uploadRefs,
 } from "./util.ts";
-import { checkRoots, DATA_DIR, Disconnected, TooLarge, Workspace } from "./workspace.ts";
+import { createViews } from "./views.ts";
+import { checkRoots, DATA_DIR, filePath, visiblePath, Workspace } from "./workspace.ts";
 
 export interface AppConfig extends Net {
   notesDir: string;
@@ -133,9 +111,6 @@ export interface AppConfig extends Net {
 }
 
 const SOCKET = new Set<string>(SOCKET_METHODS);
-const VIEW_TTL_MS = 5 * 60_000;
-/** An upload whose next chunk does not come is dropped. */
-const PUT_TTL_MS = 10 * 60_000;
 const ROOT_CHECK_MS = 5_000;
 
 const DEFAULT_WEB_DIR = fileURLToPath(new URL("../../web/dist", import.meta.url));
@@ -144,64 +119,14 @@ const RELAY_WORKER = existsSync(PACKAGED_RELAY_WORKER)
   ? PACKAGED_RELAY_WORKER
   : fileURLToPath(new URL("../../../packages/relay-worker/dist/worker.js", import.meta.url));
 
-/** Mime types of attachment bytes sent to remote devices (rendered from blob URLs, so no active types). */
-const ASSET_MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".csv": "text/csv",
-  ".tsv": "text/tab-separated-values",
-  ".txt": "text/plain",
-};
-
 type Handlers = { [M in RpcMethod]: (p: RpcMethods[M]["params"]) => Promise<RpcMethods[M]["result"]> };
 
-interface PinnedReviewAsset {
-  bytes: Uint8Array;
-  realName: string;
-}
-interface PendingReview {
-  bindingId: number;
-  entityType: EntityType;
-  baseFp: string | null;
-  approval: Omit<Approval, "approvalId">;
-  blobs: Map<string, Uint8Array>;
-  source: string;
-  blockers: PublishBlocker[];
-  /** What the reviewer saw, re-checked at Approve: the note file and its draft Steps. */
-  path: string;
-  sourceSha256: string;
-  localSteps: string;
-}
-
-const LINK_RE = /^(items|experiments)\/\d+$/;
-
-/** Uploads `remote.pin` saves without being asked for them by id. */
 /** Entries asked for at once, and the most that are read of one kind. */
 const LIST_PAGE = 100;
 const MAX_LISTED = 50_000;
-const AUTO_PIN_MAX_BYTES = 20 * 1024 * 1024;
 /** The largest image a card shows. */
 const CARD_IMAGE_MAX = 2 * 1024 * 1024;
 const FRESH_MAX = 20;
-const MAX_PIN_BYTES = 512 * 1024 * 1024;
-const TEXT_PREVIEW_MAX = 64 * 1024;
-/** How long an upload stays in memory after the last part read of it: a PDF is read as its pages are. */
-const READING_IDLE_MS = 60_000;
-const OFFLINE_ATTACHMENT = "offline: attachment is not saved locally (pin the entry while online first)";
-
-/** Valid UTF-8 text without NUL bytes, else `null`. */
-function utf8(bytes: Uint8Array): string | null {
-  if (bytes.includes(0)) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
 
 /** Methods about an existing note, named by `path`. */
 const ON_NOTE = new Set<RpcMethod>([
@@ -310,6 +235,7 @@ export async function createApp(cfg: AppConfig) {
   const state = initState;
   const index = initIndex;
   const scope = `${me.userid}@${me.team}`;
+  const scoped = state.scoped(cfg.baseUrl, scope);
   const offline = new OfflineFiles(dataDir, cfg.baseUrl, scope);
   const mayAskPapers = () => readUserConfig(userConfig).paperLookup;
   // asked before every request, so that one still in the queue does not leave either
@@ -345,7 +271,7 @@ export async function createApp(cfg: AppConfig) {
     state,
     host,
     call: (m, p, access, sid) => remoteCall(m, p, access, sid),
-    ended: (sid) => dropPuts(sid),
+    ended: (sid) => assets.dropPuts(sid),
     changed,
     nodeAccess: (id) => checkNodeAccess(id),
     canReadAsset: (p) =>
@@ -374,17 +300,10 @@ export async function createApp(cfg: AppConfig) {
   });
   checkNodeAccess = direct.nodeAccess;
   broadcast = (e) => void sessions.broadcast(e).catch(() => {});
-  const outbox = new Outbox(state, index, client, cfg.baseUrl, scope, (b) => {
+  const outbox = new Outbox(state, scoped, index, client, (b) => {
     emit({ type: "publish.changed", path: b.notePath });
   });
-  const reviews = new Map<string, PendingReview>();
-  const reviewAssets = new Map<string, Map<number, PinnedReviewAsset>>();
   const catalogs = new Map<EntityType, { categories: ElabCatalogEntry[]; statuses: ElabCatalogEntry[] }>();
-  const views = new Map<
-    string,
-    { seenAt: number; focusedAt: number; seq: number; closed: boolean; report: UiReportParams }
-  >();
-  let uiClients = 0;
   let cachedApps: CompanionApp[] | null = null;
   let nextStepReq = 0;
   let closed = false;
@@ -403,25 +322,6 @@ export async function createApp(cfg: AppConfig) {
       );
   };
 
-  const pruneViews = (now: number) => {
-    for (const [id, v] of views) if (now - v.seenAt > VIEW_TTL_MS) views.delete(id);
-  };
-  const liveViews = (now: number) => {
-    pruneViews(now);
-    return [...views.values()].filter((v) => !v.closed);
-  };
-  const pickPrimaryView = (now: number) => {
-    const live = liveViews(now);
-    if (live.length === 0) return { best: null, live };
-    live.sort(
-      (a, b) =>
-        Number(b.report.focused) - Number(a.report.focused) ||
-        Number(b.report.visible) - Number(a.report.visible) ||
-        b.focusedAt - a.focusedAt ||
-        b.seenAt - a.seenAt,
-    );
-    return { best: live[0]!, live };
-  };
   const companionStatus = (): CompanionStatus => ({
     apps: (cachedApps ??= detectCompanions(cfg.notesDir)),
     mcpCommand: mcpAttachCommand(cfg.notesDir),
@@ -429,7 +329,7 @@ export async function createApp(cfg: AppConfig) {
   });
 
   /** Bindings are keyed by the canonical note path, so `./note.md` and `sub/../note.md` address `note.md`. */
-  const binding = (path: string) => state.binding(cfg.baseUrl, scope, visiblePath(path));
+  const binding = (path: string) => scoped.binding(visiblePath(path));
 
   /**
    * The binding a note has or, through its frontmatter `id`, claims. Read-only: a claim nobody recorded yet is
@@ -440,7 +340,7 @@ export async function createApp(cfg: AppConfig) {
     if (meta.id === undefined || (own && (own.entityId !== null || own.kernel.job))) return own;
     const entityType = meta.entity ?? "experiments";
     return (
-      state.bindingByEntity(cfg.baseUrl, scope, entityType, meta.id) ?? {
+      scoped.bindingByEntity(entityType, meta.id) ?? {
         id: 0,
         notePath: path,
         baseUrl: cfg.baseUrl,
@@ -473,7 +373,7 @@ export async function createApp(cfg: AppConfig) {
     const own = binding(path);
     const type = m.entity ?? own?.entityType ?? "experiments";
     if (m.id === undefined) {
-      if (!own) return state.createBinding(path, cfg.baseUrl, scope, type);
+      if (!own) return scoped.createBinding(path, type);
       if (own.entityType === type || own.entityId !== null || own.kernel.job) return own;
       state.retypeBinding(own.id, type);
       return state.bindingById(own.id);
@@ -482,12 +382,12 @@ export async function createApp(cfg: AppConfig) {
       if (own.entityId === m.id && own.entityType === type) return own;
       throw new Error(`${path} belongs to ${own.entityType}/${own.entityId}, but its frontmatter says ${type}/${m.id}`);
     }
-    const other = state.bindingByEntity(cfg.baseUrl, scope, type, m.id);
+    const other = scoped.bindingByEntity(type, m.id);
     if (other && (await ws.exists(other.notePath)))
       throw new Error(`${type}/${m.id} already belongs to ${other.notePath} — remove \`id\` to publish a new entry`);
     return state.tx(() => {
       if (blankBinding(path)) state.dropBinding(own!.id);
-      if (!other) return state.createBinding(path, cfg.baseUrl, scope, type, m.id);
+      if (!other) return scoped.createBinding(path, type, m.id);
       state.moveBinding(other.id, path);
       return state.bindingById(other.id);
     });
@@ -522,7 +422,7 @@ export async function createApp(cfg: AppConfig) {
     return () =>
       state.tx(() => {
         const b = blankBinding(path);
-        if (!b) state.createBinding(path, cfg.baseUrl, scope, entityType);
+        if (!b) scoped.createBinding(path, entityType);
         else if (b.entityType !== entityType) state.retypeBinding(b.id, entityType);
       });
   }
@@ -550,11 +450,6 @@ export async function createApp(cfg: AppConfig) {
     if (!p.endsWith(".md")) throw new Error("note path must end with .md");
     return p;
   };
-
-  const titleOf = (path: string, text: string, meta = readMeta(text)) =>
-    meta.title ?? /^#\s+(.+)$/m.exec(splitFrontmatter(text).body)?.[1]?.trim() ?? posix.basename(path, ".md");
-
-  const noteDirOf = (path: string) => (posix.dirname(path) === "." ? "" : posix.dirname(path));
 
   type CompiledSlots = CompileResult["slots"];
   const compiledNotes = new Map<string, { text: string; compiled: CompileResult }>();
@@ -632,7 +527,7 @@ export async function createApp(cfg: AppConfig) {
     };
   };
 
-  async function assets(slots: NoteInfo["slots"]) {
+  async function noteAssets(slots: NoteInfo["slots"]) {
     const out: OpenedNote["assets"] = [];
     for (const s of slots) {
       const h = await fileHash(s.relPath).catch(() => null);
@@ -674,7 +569,7 @@ export async function createApp(cfg: AppConfig) {
       sha256: sha,
       meta,
       summary: await summary(path, n),
-      assets: await assets(n.slots),
+      assets: await noteAssets(n.slots),
     };
   }
 
@@ -714,47 +609,6 @@ export async function createApp(cfg: AppConfig) {
     return b && b.entityId !== null ? { t: b.entityType, id: b.entityId } : null;
   }
 
-  /** `approvalId`: the approval to report on instead of the newest; `null` in the answer when it never arrived. */
-  function publishStatus(b: BindingRow | null, approvalId?: string): PublishStatus {
-    if (!b) return { phase: "idle", pending: [], inflight: null, entityId: null, localChanged: false, approval: null };
-    const j = b.kernel.job;
-    const a = approvalId === undefined ? state.latestApproval(b.id) : state.approvalByKey(approvalId);
-    const halted = j !== null && j.approval.approvalId === a?.id && j.phase !== "running";
-    const opName = (o: unknown) => (typeof o === "string" ? o : Object.keys(o as object)[0]!);
-    return {
-      phase: j?.phase ?? "idle",
-      pending: j?.pending.map(opName) ?? [],
-      inflight: j?.inflight ? opName(j.inflight) : null,
-      entityId: b.entityId,
-      localChanged: b.kernel.localChanged,
-      approval: a && { id: a.key, outcome: a.outcome ?? (halted ? "failed" : null) },
-    };
-  }
-  /** Refuses a decision about another job than the one on the note now. */
-  const sameJob = (approvalId: string | null) => (b: BindingRow) => {
-    const id = b.kernel.job?.approval.approvalId;
-    if ((id === undefined ? null : state.approvalById(id).key) !== approvalId)
-      throw new Error("the publish job on this note has changed — check it again");
-  };
-
-  /** Rewrite `app/download.php?f=…` URLs of a stored/remote body to the server's authenticated proxy. */
-  function proxiedHtml(
-    t: EntityType,
-    entityId: number,
-    html: string | null,
-    uploads: { id: number; long_name: string }[],
-  ): string | null {
-    if (html === null) return null;
-    return html.replace(/(src|href)="(?:[^"]*\/)?app\/download\.php\?([^"]*)"/g, (all, attr: string, q: string) => {
-      const f = new URLSearchParams(q.replace(/&amp;/g, "&")).get("f");
-      const u = uploads.find((x) => x.long_name === f);
-      return u ? `${attr}="/remote-upload/${t}/${entityId}/${u.id}"` : all;
-    });
-  }
-
-  const renderedHtml = (e: { content_type: number; body: string | null; body_html?: string | null }): string | null =>
-    e.content_type === 1 ? e.body : (e.body_html ?? e.body);
-
   function proxied(t: EntityType, e: ElabEntity): string {
     return proxiedHtml(t, e.id, renderedHtml(e) ?? "", e.uploads ?? []) ?? "";
   }
@@ -774,7 +628,7 @@ export async function createApp(cfg: AppConfig) {
       },
       (e) => {
         if (!(e instanceof LostResponse)) throw e; // an HTTP denial (401/403/404) must surface
-        return index.steps(t, id) ?? state.pin(cfg.baseUrl, scope, t, id)?.entity.steps ?? [];
+        return index.steps(t, id) ?? scoped.pin(t, id)?.entity.steps ?? [];
       },
     );
   }
@@ -844,208 +698,6 @@ export async function createApp(cfg: AppConfig) {
     return b ? viewSteps(b, await loadRemoteSteps(b)) : [];
   }
 
-  async function allocateExclusiveAsset(
-    dir: string,
-    rawName: string,
-    fallbackId: number,
-    bytes: Uint8Array,
-  ): Promise<{ path: string; created: boolean }> {
-    // Validate and prepare `dir` once up front so directory case aliases (`Copy.assets` vs `copy.assets`) fail immediately.
-    if (dir) await ws.ensureDir(dir); // "" is the workspace root, which always exists
-    const clean = posix.basename(rawName.replace(/\\/g, "/")).replace(/^\.+$/, "") || `upload-${fallbackId}`;
-    const ext = extname(clean);
-    const stem = ext ? clean.slice(0, -ext.length) : clean;
-    for (let n = 1; n <= 10_000; n++) {
-      const candidate = posix.join(dir, n === 1 ? clean : `${stem}-${n}${ext}`);
-      try {
-        await ws.writeExclusiveBytes(candidate, bytes);
-        return { path: candidate, created: true };
-      } catch (e) {
-        if (/case-insensitive path alias/.test((e as Error).message)) continue;
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        const there = await fileHash(candidate).catch(() => null);
-        if (there?.sha256 === sha256(bytes)) return { path: candidate, created: false };
-      }
-    }
-    throw new Error(`could not allocate collision-free asset name in ${dir}`);
-  }
-
-  /** A user-visible path in the notes folder: normalized, and never a hidden segment. */
-  function visiblePath(path: string): string {
-    const p = posix.normalize(path.split(sep).join("/")).replace(/\/+$/, ""); // POSIX keeps a literal `\` in names
-    if (p === "" || p.startsWith("/") || isResearch(p) || p.split("/").some((seg) => seg.startsWith(".")))
-      throw new Error(`hidden or outside path: ${path}`);
-    return p;
-  }
-  /** `visiblePath`, or `research:` and such a path under the research root. */
-  const filePath = (path: string) =>
-    isResearch(path) ? RESEARCH + visiblePath(path.slice(RESEARCH.length)) : visiblePath(path);
-
-  /** Upload into the notes folder. Never overwrites: another file of that name gives it a `-2`, `-3`… suffix. */
-  async function upload(dir: string, name: string, bytes: Uint8Array): Promise<UploadResult> {
-    const target = dir.trim() === "" || dir === "." ? "" : visiblePath(dir);
-    const clean = posix.basename(name.replace(/\\/g, "/")).replace(/^\.+/, "");
-    const { path } = await allocateExclusiveAsset(target, clean, Date.now(), bytes);
-    emit({ type: "file.changed", path });
-    return { ok: true, path, name: posix.basename(path), size: bytes.length };
-  }
-
-  const MAX_OWNER_PUTS = 4;
-  const puts = new Map<string, { at: number; dir: string; name: string; size: number; chunks: Buffer[] }>();
-  let putSweepTimer: ReturnType<typeof setTimeout> | undefined;
-  const sweepPuts = (now = Date.now()) => {
-    for (const [k, v] of puts) if (now - v.at >= PUT_TTL_MS) puts.delete(k);
-    clearTimeout(putSweepTimer);
-    putSweepTimer = undefined;
-    if (puts.size > 0 && !closed) {
-      const oldest = Math.min(...[...puts.values()].map((v) => v.at));
-      putSweepTimer = setTimeout(() => sweepPuts(), Math.max(50, PUT_TTL_MS - (now - oldest)));
-      putSweepTimer.unref();
-    }
-  };
-  /** Forget the unfinished uploads of a device session that ended. */
-  const dropPuts = (owner: string) => {
-    for (const k of puts.keys()) if (k.startsWith(`${owner}\0`)) puts.delete(k);
-    if (!puts.size) {
-      clearTimeout(putSweepTimer);
-      putSweepTimer = undefined;
-    }
-  };
-  /** One chunk of an upload, kept in memory under its sender until the last one writes the file. */
-  async function putChunk(
-    owner: string,
-    { uploadId, dir, name, offset, base64, done }: RpcMethods["asset.put"]["params"],
-  ): Promise<UploadResult | null> {
-    if (typeof uploadId !== "string" || typeof dir !== "string" || typeof name !== "string" || !name)
-      throw new Error("uploadId, dir and name are required");
-    if (typeof base64 !== "string" || base64.length > Math.ceil(MAX_CHUNK / 3) * 4)
-      throw new Error("a chunk is at most 1 MiB");
-    const now = Date.now();
-    sweepPuts(now);
-    const prefix = `${owner}\0`;
-    const key = `${prefix}${uploadId}`;
-    if (offset === 0) puts.delete(key);
-    const put = offset === 0 ? { at: now, dir, name, size: 0, chunks: [] } : puts.get(key);
-    if (!put || put.size !== offset) {
-      puts.delete(key);
-      throw new Error("upload interrupted — send the file again");
-    }
-    let ownerCount = 0;
-    let ownerBytes = 0;
-    let totalBytes = 0;
-    for (const [k, v] of puts) {
-      if (k === key) continue;
-      totalBytes += v.size;
-      if (k.startsWith(prefix)) {
-        ownerCount++;
-        ownerBytes += v.size;
-      }
-    }
-    if (offset === 0 && ownerCount >= MAX_OWNER_PUTS)
-      throw new Error("too many concurrent uploads — wait for current uploads to finish");
-    const bytes = Buffer.from(base64, "base64");
-    put.at = now;
-    put.size += bytes.length;
-    if (put.size > MAX_FILE || ownerBytes + put.size > MAX_FILE || totalBytes + put.size > MAX_FILE * 2) {
-      puts.delete(key);
-      throw new Error("files over 100 MB cannot be attached");
-    }
-    put.chunks.push(bytes);
-    if (done !== true) {
-      puts.set(key, put);
-      sweepPuts(now);
-      return null;
-    }
-    puts.delete(key);
-    sweepPuts(now);
-    return upload(put.dir, put.name, Buffer.concat(put.chunks));
-  }
-
-  /** The upload being read in parts, kept while it is so that no part reads and verifies the whole file again. */
-  let reading: { key: string; file: Promise<LocalUpload>; idle: NodeJS.Timeout } | null = null;
-  const dropReading = () => {
-    clearTimeout(reading?.idle);
-    reading = null;
-  };
-  async function readUpload(
-    entityType: EntityType,
-    id: number,
-    uploadId: number,
-    localOnly: boolean,
-  ): Promise<LocalUpload> {
-    const key = `${entityType}/${id}/${uploadId}`;
-    if (localOnly) listedUpload(entityType, id, uploadId);
-    if (reading?.key !== key) {
-      const held = localOnly ? heldUpload(entityType, id, uploadId) : null;
-      if (localOnly && !held) throw new Error("この添付ファイルは手元に保存されていません。");
-      dropReading();
-      reading = {
-        key,
-        file: held ? Promise.resolve(held) : uploadFile(entityType, id, uploadId, true),
-        idle: setTimeout(dropReading, READING_IDLE_MS).unref(),
-      };
-    }
-    const mine = reading;
-    mine.idle.refresh();
-    try {
-      return await mine.file;
-    } catch (e) {
-      if (reading === mine) dropReading();
-      throw e;
-    }
-  }
-  async function readAsset(
-    p: AssetRef,
-    offset: number,
-    length: number,
-    localOnly = false,
-  ): Promise<{ name: string; bytes: Uint8Array; size: number; version: string }> {
-    if ("path" in p) {
-      const path = filePath(p.path);
-      return { name: path, ...(await ws.readChunk(path, offset, length)) };
-    }
-    const part = (name: string, whole: Uint8Array, version: string) => ({
-      name,
-      bytes: whole.subarray(offset, offset + length),
-      size: whole.length,
-      version,
-    });
-    if ("reviewId" in p) {
-      const a = reviewAssets.get(p.reviewId)?.get(p.slotId);
-      if (!a) throw new Error("review expired — open the review again");
-      return part(a.realName, a.bytes, `${p.reviewId}:${p.slotId}`);
-    }
-    const f = await readUpload(p.entityType, p.id, p.uploadId, localOnly);
-    return part(f.realName, f.bytes, f.sha256);
-  }
-
-  /** What is known here of an upload; throws unless its entry lists it. */
-  function listedUpload(rawType: EntityType, rawId: number, rawUploadId: number) {
-    const t = assertEntityType(rawType);
-    const id = assertId(rawId);
-    const uploadId = assertId(rawUploadId, "uploadId");
-    const cached = index.entity(t, id);
-    const sources = index.hasFreshDetail(t, id) ? [cached] : [cached, state.pin(cfg.baseUrl, scope, t, id)?.entity];
-    const listed = sources.flatMap((e) => e?.uploads ?? []).find((u) => u.id === uploadId);
-    if (!listed) throw new Error(`upload #${uploadId} of ${t}/${id} is not known here`);
-    return listed;
-  }
-
-  /** What `asset.peek` may read: files that are on this computer already. */
-  async function peek(p: AssetRef): Promise<FilePeek> {
-    if ("path" in p || "reviewId" in p) {
-      const { name, size } = await readAsset(p, 0, 0);
-      return peekFile(name, size, async (offset, length) => Buffer.from((await readAsset(p, offset, length)).bytes));
-    }
-    const { real_name: name, filesize: size } = listedUpload(p.entityType, p.id, p.uploadId);
-    const held = size <= MAX_PEEK ? heldUpload(p.entityType, p.id, p.uploadId)?.bytes : null;
-    return peekFile(
-      name,
-      size,
-      held ? async (offset, length) => Buffer.from(held.subarray(offset, offset + length)) : null,
-    );
-  }
-
   /** A successful save is searchable at once (the file watcher may lag or not run). */
   function saved(path: string, text: string, r: SaveResult): SaveResult {
     if (!r.ok) return r;
@@ -1054,111 +706,6 @@ export async function createApp(cfg: AppConfig) {
     useFigures(path, slotsOf(path, text));
     emit({ type: "notes.changed", path });
     return r;
-  }
-
-  async function download(t: EntityType, id: number, u: { id: number; hash: string }): Promise<Uint8Array> {
-    const bytes = await client.binary(t, id, u.id);
-    if (sha256(bytes) !== u.hash) throw new Error(`upload #${u.id} of ${t}/${id} does not match its SHA-256`);
-    return bytes;
-  }
-
-  const pinFile = (t: EntityType, id: number, uploadId: number) =>
-    state.pinFiles(cfg.baseUrl, scope, t, id).find((f) => f.uploadId === uploadId);
-
-  interface LocalUpload {
-    bytes: Uint8Array;
-    realName: string;
-    sha256: string;
-    path: string;
-    pinned: boolean;
-  }
-
-  /** An upload from `pins/` or `cache/`, if it is there. */
-  function heldUpload(t: EntityType, id: number, uploadId: number): LocalUpload | null {
-    const pf = pinFile(t, id, uploadId);
-    const pinned = pf && offline.read("pins", t, id, uploadId, pf.ext, pf.sha256);
-    if (pf && pinned) return { ...pinned, realName: pf.realName, sha256: pf.sha256, pinned: true };
-    const known = index.upload(t, id, uploadId);
-    const cached = known && offline.read("cache", t, id, uploadId, attachmentExt(known.real_name), known.hash);
-    return known && cached ? { ...cached, realName: known.real_name, sha256: known.hash, pinned: false } : null;
-  }
-
-  /** An upload from `pins/` or `cache/` when present; otherwise downloaded (images, or `materialize`: into `cache/`). */
-  async function uploadFile(
-    rawType: EntityType,
-    rawId: number,
-    uploadId: number,
-    materialize = false,
-  ): Promise<LocalUpload> {
-    const t = assertEntityType(rawType);
-    const id = assertId(rawId);
-    assertId(uploadId, "uploadId");
-    const held = heldUpload(t, id, uploadId);
-    if (held) return held;
-    const pf = pinFile(t, id, uploadId);
-    try {
-      const u = await client.upload(t, id, uploadId);
-      if (u.filesize > MAX_PIN_BYTES) throw new Error(`upload #${uploadId} is larger than 512 MiB`);
-      const bytes = await download(t, id, u);
-      index.putUpload(t, id, u);
-      const ext = attachmentExt(u.real_name);
-      const repairPin = Boolean(pf && pf.sha256 === u.hash && pf.ext === ext);
-      const path = repairPin
-        ? offline.write("pins", t, id, uploadId, ext, bytes)
-        : materialize || (IMAGE_RE.test(u.real_name) && u.filesize <= AUTO_PIN_MAX_BYTES)
-          ? offline.write("cache", t, id, uploadId, ext, bytes)
-          : "";
-      return { bytes, path, realName: u.real_name, sha256: u.hash, pinned: repairPin };
-    } catch (e) {
-      if (e instanceof LostResponse) throw new Error(OFFLINE_ATTACHMENT);
-      throw e;
-    }
-  }
-
-  /**
-   * Take an entry offline: a read-only snapshot (never the 3-way base of a binding) plus its uploads up to
-   * `AUTO_PIN_MAX_BYTES`, those saved before (while unchanged), and `uploadId` whatever its size.
-   */
-  async function pinEntity(rawType: EntityType, rawId: number, uploadId?: number): Promise<PinResult> {
-    const t = assertEntityType(rawType);
-    const id = assertId(rawId);
-    if (uploadId !== undefined) assertId(uploadId, "uploadId");
-    const e = await client.entity(t, id);
-    index.putEntity(t, e);
-    const prev = new Map(state.pinFiles(cfg.baseUrl, scope, t, id).map((f) => [f.uploadId, f]));
-    const files: PinFileRow[] = [];
-    const skippedUploads: PinResult["skippedUploads"] = [];
-    for (const u of e.uploads ?? []) {
-      if (u.id !== uploadId && u.filesize > AUTO_PIN_MAX_BYTES && prev.get(u.id)?.sha256 !== u.hash) {
-        skippedUploads.push({ id: u.id, realName: u.real_name, size: u.filesize });
-        continue;
-      }
-      if (u.filesize > MAX_PIN_BYTES) throw new Error(`upload #${u.id} is larger than 512 MiB`);
-      const ext = attachmentExt(u.real_name);
-      if (!offline.read("pins", t, id, u.id, ext, u.hash))
-        offline.write("pins", t, id, u.id, ext, await download(t, id, u));
-      files.push({ uploadId: u.id, realName: u.real_name, sha256: u.hash, size: u.filesize, ext });
-    }
-    if (uploadId !== undefined && !files.some((f) => f.uploadId === uploadId))
-      throw new Error(`upload #${uploadId} does not belong to ${t}/${id}`);
-    const pinnedAt = new Date().toISOString();
-    state.putPin(cfg.baseUrl, scope, t, e, pinnedAt, files);
-    for (const old of prev.keys()) if (!files.some((f) => f.uploadId === old)) offline.remove("pins", t, id, old);
-    return { pinned: true, pinnedAt, savedUploadIds: files.map((f) => f.uploadId), skippedUploads };
-  }
-
-  /** Keep a viewed entry's attachments for offline reading. Best effort: a failed download is fetched when asked for. */
-  async function cacheUploads(t: EntityType, e: ElabEntity) {
-    let added = false;
-    for (const u of e.uploads ?? []) {
-      if (closed) return;
-      if (u.filesize > AUTO_PIN_MAX_BYTES || heldUpload(t, e.id, u.id)) continue;
-      await uploadFile(t, e.id, u.id, true).then(
-        () => (added = true),
-        () => {},
-      );
-    }
-    if (added && !closed) emit({ type: "remote.changed", entityType: t, id: e.id });
   }
 
   const progress = (steps: { body: string; finished: boolean | 0 | 1 }[]): Card["steps"] =>
@@ -1201,9 +748,6 @@ export async function createApp(cfg: AppConfig) {
   }
 
   const detail = limiter(4);
-  /** Office files are unpacked one at a time: each may take many times its size in memory. */
-  const oneOffice = limiter(1);
-  const pages = officePages();
   /** An entry on a card, from the index. Its detail is only fetched for an image the listing does not name. */
   async function entryCard(t: EntityType, id: number): Promise<Card | null> {
     let e = index.entity(t, id);
@@ -1228,136 +772,6 @@ export async function createApp(cfg: AppConfig) {
     };
   }
 
-  type Staged = { longName: string; realName: string; id: number; sha: string; bytes: Uint8Array }[];
-  const uploadRefs = (html: string) =>
-    new Set(
-      [...html.matchAll(/app\/download\.php\?([^"'\s>]*)/g)].map((m) =>
-        new URLSearchParams(decodeAttr(m[1]!)).get("f"),
-      ),
-    );
-  /** The entry's uploads (or only those `html` shows) in memory, before the visible workspace is touched. */
-  async function stageUploads(t: EntityType, e: ElabEntity, html: string, all = false): Promise<Staged> {
-    const used = uploadRefs(html);
-    const out: Staged = [];
-    for (const u of e.uploads ?? [])
-      if (all || used.has(u.long_name))
-        out.push({
-          longName: u.long_name,
-          realName: u.real_name,
-          id: u.id,
-          sha: u.hash,
-          bytes: await download(t, e.id, u),
-        });
-    return out;
-  }
-
-  /** An entry's body in which the uploads that came from this machine name their local files again. */
-  interface Kept {
-    html: string;
-    /** The `f=` of a rewritten URL → the reference to write in the note. */
-    refs: Map<string, string>;
-    /** Local file → SHA-256 of the upload it stands for. */
-    base: Map<string, string>;
-  }
-  const asIs = (e: ElabEntity): Kept => ({ html: renderedHtml(e) ?? "", refs: new Map(), base: new Map() });
-
-  /**
-   * Which uploads in the entry's body are files the note at `path` already refers to: the ones last published from
-   * it (even if redrawn since) or now holding the same bytes. When several files have the same bytes, the n-th
-   * appearance in the entry is the n-th in the note; if their numbers differ, nobody can tell, and it is downloaded.
-   */
-  async function keepLocal(path: string, b: BindingRow, e: ElabEntity, text: string): Promise<Kept> {
-    const kept = asIs(e);
-    const published = new Map((b.baseRemote?.localSlots ?? []).map((s) => [s.relPath, s.sha256]));
-    const shaOf = new Map((e.uploads ?? []).map((u) => [u.long_name, u.hash]));
-    const remote = new Set(shaOf.values());
-    const files = new Map<string, string[]>();
-    for (const file of new Set([...published.keys(), ...slotsOf(path, text).map((s) => s.relPath)])) {
-      const now = (await fileHash(file).catch(() => null))?.sha256;
-      if (now === undefined && !ws.unavailable(file)) continue;
-      const pub = published.get(file);
-      const sha = pub !== undefined && remote.has(pub) ? pub : now !== undefined && remote.has(now) ? now : undefined;
-      if (sha) files.set(sha, [...(files.get(sha) ?? []), file]);
-    }
-    const order = (source: string) => {
-      const { template, slots } = compile(splitFrontmatter(source).body, noteDirOf(path));
-      return [...template.matchAll(/elabox-slot:(\d+)/g)].map((m) => slots[Number(m[1]) - 1]!.relPath);
-    };
-    const local = order(b.baseSource ?? text);
-    const DOWNLOAD = /app\/download\.php\?([^"'\s>]*)/g;
-    const shaAt = (query: string) => shaOf.get(new URLSearchParams(decodeAttr(query)).get("f") ?? "");
-    const shown = [...kept.html.matchAll(DOWNLOAD)].map((m) => shaAt(m[1]!));
-    const queues = new Map<string, string[]>();
-    for (const [sha, same] of files) {
-      const n = shown.filter((s) => s === sha).length;
-      const mine = same.length === 1 ? Array<string>(n).fill(same[0]!) : local.filter((f) => same.includes(f));
-      if (mine.length === n) queues.set(sha, mine);
-    }
-    kept.html = kept.html.replace(DOWNLOAD, (url, query: string) => {
-      const sha = shaAt(query);
-      const file = sha === undefined ? undefined : queues.get(sha)?.shift();
-      if (file === undefined) return url;
-      const f = `local${kept.refs.size}`;
-      kept.refs.set(f, relRef(noteDirOf(path), file));
-      kept.base.set(file, sha!);
-      return `app/download.php?f=${f}`;
-    });
-    return kept;
-  }
-
-  /**
-   * Write an entry as the note at `path`: staged uploads land in `<stem>.assets/`, the body becomes Markdown, and
-   * `install` writes the text. A failure removes what was added.
-   */
-  async function importEntry<T>(
-    path: string,
-    { html, refs }: Kept,
-    staged: Staged,
-    install: (body: string, unshown: string[]) => Promise<T>,
-  ): Promise<T> {
-    const dir = noteDirOf(path);
-    const created: { path: string; sha: string }[] = [];
-    try {
-      const files = new Map(refs);
-      const unshown: string[] = [];
-      for (const u of staged) {
-        const assetDir = posix.join(dir, `${posix.basename(path, ".md")}.assets`);
-        const file = await allocateExclusiveAsset(assetDir, u.realName, u.id, u.bytes);
-        if (file.created) created.push({ path: file.path, sha: u.sha });
-        files.set(u.longName, relRef(dir, file.path));
-        if (!uploadRefs(html).has(u.longName)) unshown.push(relPath(dir, file.path));
-      }
-      return await install(htmlToMarkdown(html, { files }), unshown);
-    } catch (err) {
-      for (const a of created.reverse()) await ws.removeIfHash(a.path, a.sha).catch(() => {});
-      throw err;
-    }
-  }
-
-  /** The files a note refers to, as the 3-way base records them: one redrawn since counts as what was published. */
-  const localSlots = (path: string, text: string, base: Kept["base"]): Promise<LocalSlotSnap[]> =>
-    Promise.all(
-      slotsOf(path, text).map(async ({ relPath, realName }) => ({
-        relPath,
-        realName,
-        sha256: base.get(relPath) ?? (await fileHash(relPath).catch(() => null))?.sha256 ?? "",
-      })),
-    );
-
-  /** What the frontmatter of a note bound to `e` says about it (`""` clears a key). */
-  const entryMeta = (t: EntityType, e: ElabEntity): NoteMeta => ({
-    id: e.id,
-    ...(t === "items" && { entity: t }),
-    title: e.title,
-    date: e.date,
-    category: e.category_title ?? "",
-    status: e.status_title ?? "",
-    tags: entityTags(e),
-    links: entityLinks(e),
-    read: levelOf(e.canread_base),
-    write: levelOf(e.canwrite_base),
-  });
-
   /** Create the note file exclusively, then record its binding; without the binding the file goes too. */
   async function installNote(path: string, text: string, bind: () => void) {
     await ws.create(path, text);
@@ -1372,108 +786,67 @@ export async function createApp(cfg: AppConfig) {
     emit({ type: "notes.changed", path });
   }
 
-  /** Everybody's bookings of the resources that can be booked, between two times. */
-  async function bookings(from: string, to: string): Promise<Booking[]> {
-    const rows = await client.events(index.bookableItems(), from, to);
-    return rows
-      .map((e) => ({
-        id: e.id,
-        itemId: e.items_id,
-        itemTitle: e.item_title,
-        title: e.title_only,
-        start: wallMinute(e.start),
-        end: wallMinute(e.end),
-        userid: e.userid,
-        fullname: e.fullname,
-        experiment: e.experiment ? { id: e.experiment, title: e.experiment_title ?? "" } : null,
-      }))
-      .filter((b) => b.start < to && b.end > from) // eLabFTW also lists what only touches the span
-      .sort((a, b) => a.start.localeCompare(b.start) || a.id - b.id);
-  }
-  const bookedTime = (from: string, to: string) => {
-    const time = { start: wallMinute(from), end: wallMinute(to) };
-    if (time.end <= time.start) throw new Error("a booking must end after it starts");
-    return time;
-  };
-  /** Send a change of a booking once. When the answer is lost, what eLabFTW has now says whether it arrived. */
-  async function changeBooking(send: () => Promise<unknown>, arrived: () => Promise<boolean>): Promise<{ ok: true }> {
-    await ensureVerified();
-    try {
-      await send();
-    } catch (e) {
-      if (e instanceof HttpError) throw new Error(e.reason, { cause: e });
-      if (!(e instanceof LostResponse)) throw e;
-      if (!(await arrived().catch(() => false)))
-        throw new Error("eLabFTW から応答がなく、反映を確かめられません。一覧を見てからやり直してください", {
-          cause: e,
-        });
-    } finally {
-      emit({ type: "remote.changed" });
-    }
-    return { ok: true };
-  }
-
-  /** Approvals being committed, by the caller's id: the same one sent twice waits for the first. */
-  const approving = new Map<string, Promise<PublishStatus>>();
-  async function approve(reviewId: string, approvalId: string): Promise<PublishStatus> {
-    const r = reviews.get(reviewId);
-    if (!r) throw new Error("review expired — open the review again");
-    if (r.blockers.length) throw new Error(`cannot publish: ${r.blockers.map(blockerText).join("; ")}`);
-    await ensureVerified();
-    reviews.delete(reviewId);
-    // Binding queue first, note save lock second (matching `notes.pull`), with Step snapshot checked inside the approval transaction.
-    await outbox.approve(
-      r.bindingId,
-      (cur) => {
-        if (cur.entityType !== r.entityType) throw new Error("review is stale — entity type changed");
-        if ((cur.baseRemote?.fp ?? null) !== r.baseFp) {
-          throw new Error("review is stale — base changed since review opened");
-        }
-        const currentLocals = state.localSteps(cur.id);
-        if (JSON.stringify(currentLocals) !== r.localSteps) {
-          throw new Error("Note or attachments changed after review — please re-review");
-        }
-        for (const st of r.approval.steps) {
-          const hit = currentLocals.find((l) => l.ordinal === st.ordinal);
-          if (!hit || hit.remoteStepId !== null || hit.body !== st.body) {
-            throw new Error("review is stale — draft step was already published or changed");
-          }
-        }
-        for (const g of r.approval.stepGoals) {
-          const hit = currentLocals.find((l) => l.ordinal === g.ordinal);
-          if (!hit || hit.remoteStepId !== g.stepId) {
-            throw new Error("review is stale — step state was already synced");
-          }
-        }
-        for (const [h, bytes] of r.blobs) state.putBlob(h, bytes);
-        keepVersion(r.path, "published", r.source);
-        return state.addApproval(r.bindingId, r.approval, r.source, approvalId);
-      },
-      (commit) =>
-        ws.withLock(r.path, async () => {
-          const curSha = await ws.read(r.path).then(
-            (n) => n.sha256,
-            () => "",
-          );
-          if (curSha !== r.sourceSha256) {
-            throw new Error("Note or attachments changed after review — please re-review");
-          }
-          for (const s of r.approval.slots) {
-            const ok = await ws.readBytes(s.relPath).then(
-              (b) => sha256(b) === s.sha256,
-              () => false,
-            );
-            if (!ok) throw new Error("Note or attachments changed after review — please re-review");
-          }
-          return commit();
-        }),
-    );
-    return publishStatus(state.bindingById(r.bindingId), approvalId);
-  }
+  let getReviewAsset = (_reviewId: string, _slotId: number): PinnedReviewAsset | null => null;
+  const assets = createAssets({
+    ws,
+    scoped,
+    index,
+    client,
+    offline,
+    fileHash,
+    reviewAsset: (reviewId, slotId) => getReviewAsset(reviewId, slotId),
+    noteRefs: async (raw) => {
+      const path = notePath(raw);
+      const { text } = await ws.read(path);
+      const meta = readMeta(text);
+      const b = lookup(path, meta);
+      return [...(b?.entityId != null ? [`${b.entityType}/${b.entityId}`] : []), ...refsOf(path, text, meta)];
+    },
+    emit,
+  });
+  const review = createReview({
+    baseUrl: cfg.baseUrl,
+    scope,
+    ws,
+    state,
+    outbox,
+    ensureVerified,
+    binding,
+    lookupNote,
+    bindNote,
+    compiledOf,
+    fileHash,
+    keepVersion,
+    live,
+    catalog,
+    download: assets.download,
+    allocateExclusiveAsset: assets.allocateExclusiveAsset,
+  });
+  getReviewAsset = review.reviewAsset;
+  const views = createViews({
+    researchRoot: () => ws.researchRoot,
+    noteFolders: (path) =>
+      noteInfo(path).then(
+        (n) => researchFolders(n.slots),
+        () => [],
+      ),
+    onLastUiClient: () => void relay.handlers["relay.pairing"]({ open: false }).catch(() => {}),
+  });
+  const bookings = createBookings({
+    client,
+    index,
+    userid: me.userid,
+    ensureVerified,
+    emit,
+  });
 
   const handlers: Handlers = {
     ...relay.handlers,
     ...direct.handlers,
+    ...views.handlers,
+    ...assets.handlers,
+    ...bookings.handlers,
+    ...review.handlers,
     "companion.status": async () => companionStatus(),
     "companion.open": async ({ id, dir }) => {
       // the bare research root is refused: it can hold millions of files
@@ -1514,97 +887,14 @@ export async function createApp(cfg: AppConfig) {
       const { written, skipped } = installSkills({ replace: replace === true });
       return { written, skipped, status: companionStatus() };
     },
-    "ui.report": async (p) => {
-      if (!p || typeof p.viewId !== "string" || !p.viewId) throw new Error("viewId is required");
-      if (typeof p.seq !== "number" || !Number.isFinite(p.seq)) throw new Error("seq must be a finite number");
-      const now = Date.now();
-      pruneViews(now);
-      const prev = views.get(p.viewId);
-      if (prev && p.seq <= prev.seq) return { ok: true };
-      views.set(p.viewId, {
-        seenAt: now,
-        focusedAt: p.focused && !p.closed ? now : (prev?.focusedAt ?? 0),
-        seq: p.seq,
-        closed: p.closed === true,
-        report: p,
-      });
-      return { ok: true };
-    },
-    "ui.here": async (): Promise<UiHere> => {
-      const { best, live } = pickPrimaryView(Date.now());
-      const researchRoot = ws.researchRoot;
-      if (!best)
-        return {
-          available: false,
-          focused: false,
-          observedAt: null,
-          note: null,
-          remote: null,
-          folders: [],
-          researchRoot,
-        };
-      const note = best.report.note ? { ...best.report.note } : null;
-      if (note) {
-        for (const other of live) {
-          if (other === best || other.report.note?.path !== note.path) continue;
-          if (other.report.note.dirty || other.report.note.status === "conflict") note.dirty = true;
-          if (other.report.note.status === "conflict") note.status = "conflict";
-        }
-      }
-      return {
-        available: true,
-        focused: best.report.focused,
-        observedAt: new Date(best.seenAt).toISOString(),
-        note,
-        remote: best.report.remote,
-        folders: note
-          ? await noteInfo(note.path).then(
-              (n) => researchFolders(n.slots),
-              () => [],
-            )
-          : [],
-        researchRoot,
-      };
-    },
     "ui.openReview": async ({ path: raw }) => {
       const clean = visiblePath(raw);
       if (!(await ws.notes()).includes(clean)) throw new Error(`no such note: ${raw}`);
-      const review = await handlers["publish.review"]({ path: clean });
-      const { best } = pickPrimaryView(Date.now());
-      emit({ type: "ui.openReview", path: clean, ...(best && { viewId: best.report.viewId }) });
-      return { review, openedInGui: uiClients > 0 };
+      const res = await handlers["publish.review"]({ path: clean });
+      const viewId = views.primaryViewId();
+      emit({ type: "ui.openReview", path: clean, ...(viewId && { viewId }) });
+      return { review: res, openedInGui: views.hasUiClients() };
     },
-    "asset.get": async ({ offset = 0, length = MAX_CHUNK, version, localOnly, ...p }): Promise<AssetBytes> => {
-      if (localOnly !== undefined && typeof localOnly !== "boolean") throw new Error("localOnly must be a boolean");
-      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0)
-        throw new Error("offset and length must be non-negative integers");
-      const a = await readAsset(p as AssetRef, offset, Math.min(length, MAX_CHUNK), localOnly);
-      if (version !== undefined && version !== a.version) throw new Error("the file changed while it was read");
-      return {
-        type: ASSET_MIME[extname(a.name).toLowerCase()] ?? "application/octet-stream",
-        base64: Buffer.from(a.bytes).toString("base64"),
-        size: a.size,
-        version: a.version,
-      };
-    },
-    "asset.office": async ({ page, version, ...p }) => {
-      if (version !== undefined && typeof version !== "string") throw new Error("invalid asset version");
-      const ref = p as AssetRef;
-      return oneOffice(async () => {
-        if (closed) throw new Error("closed");
-        if ("path" in ref) {
-          const bytes = await ws.readBytes(filePath(ref.path));
-          if (closed) throw new Error("closed");
-          return office(pages, ref.path, bytes, page, version);
-        }
-        const a = await readAsset(ref, 0, MAX_FILE);
-        if (closed) throw new Error("closed");
-        if (a.size > MAX_FILE) throw new Error("ファイルが大きすぎるため、プレビューできません");
-        return office(pages, a.name, Buffer.from(a.bytes), page, version);
-      });
-    },
-    "asset.peek": (p) => peek(p),
-    "asset.put": async (p) => putChunk("local", p),
     "session.info": async () => ({
       baseUrl: cfg.baseUrl,
       notesDir: cfg.notesDir,
@@ -1625,7 +915,7 @@ export async function createApp(cfg: AppConfig) {
     },
     "notes.checkout": async ({ entityType, id, path: raw }) => {
       const t = assertEntityType(entityType);
-      const bound = state.bindingByEntity(cfg.baseUrl, scope, t, assertId(id));
+      const bound = scoped.bindingByEntity(t, assertId(id));
       for (const p of bound ? [bound.notePath, ...(await ws.notes())] : await ws.notes()) {
         const n = await noteInfo(p).catch(() => null);
         const b = n && lookup(p, n.meta);
@@ -1635,20 +925,20 @@ export async function createApp(cfg: AppConfig) {
       const e = await liveEntity(t, id);
       if (!canWrite(e, me)) throw new Error(`${t}/${id} is read-only for you — duplicate it instead`);
       const path = raw === undefined ? await freePath(entryStem(e.date ?? today(), e.title)) : notePath(raw);
-      const kept = bound ? await keepLocal(path, bound, e, bound.baseSource ?? "") : asIs(e);
-      const staged = await stageUploads(t, e, kept.html);
+      const kept = bound ? await review.keepLocal(path, bound, e, bound.baseSource ?? "") : asIs(e);
+      const staged = await review.stageUploads(t, e, kept.html);
       if (await ws.exists(path)) throw new Error(`${path} already exists`);
       if (binding(path)?.id !== bound?.id) blankBinding(path);
-      return importEntry(path, kept, staged, async (body) => {
+      return review.importEntry(path, kept, staged, async (body) => {
         const text = `${setMeta("", entryMeta(t, e))}\n${body}`;
-        const slots = await localSlots(path, text, kept.base);
+        const slots = await review.localSlots(path, text, kept.base);
         await installNote(path, text, () =>
           state.tx(() => {
             const at = binding(path);
-            const own = state.bindingByEntity(cfg.baseUrl, scope, t, id);
+            const own = scoped.bindingByEntity(t, id);
             if (at && at.id !== own?.id && blankBinding(path)) state.dropBinding(at.id);
             if (own) state.moveBinding(own.id, path);
-            const b = own ?? state.createBinding(path, cfg.baseUrl, scope, t, id);
+            const b = own ?? scoped.createBinding(path, t, id);
             const [k] = step(b.kernel, { adopt: { entityId: id, fp: fingerprint(e) } });
             state.saveKernel(b.id, k, { source: text, remote: snapshot(e, slots) });
           }),
@@ -1664,15 +954,15 @@ export async function createApp(cfg: AppConfig) {
       if (error !== null) throw new Error(`frontmatter YAML is invalid: ${error}`);
       const b = await bindNote(path, meta);
       await outbox.adopt(b.id, async (e) => {
-        const kept = await keepLocal(path, b, e, note.text);
-        const staged = await stageUploads(b.entityType, e, kept.html);
-        return importEntry(path, kept, staged, async (body) => {
+        const kept = await review.keepLocal(path, b, e, note.text);
+        const staged = await review.stageUploads(b.entityType, e, kept.html);
+        return review.importEntry(path, kept, staged, async (body) => {
           const known = entryMeta(b.entityType, e);
           if (Object.hasOwn(rawMeta, "permissions")) known.read = known.write = undefined;
           const text = `${splitFrontmatter(setMeta(note.text, known)).front}\n${body}`;
           const r = saved(path, text, await ws.save(path, text, note.sha256));
           if (!r.ok) throw new Error(`${path} changed while the entry was downloaded — try again`);
-          return { source: text, localSlots: await localSlots(path, text, kept.base) };
+          return { source: text, localSlots: await review.localSlots(path, text, kept.base) };
         });
       });
       return open(path);
@@ -1858,7 +1148,7 @@ export async function createApp(cfg: AppConfig) {
       return { path: dir };
     },
     "remote.list": async ({ entityType }) => {
-      const pinned = new Set(state.pinIds(cfg.baseUrl, scope, assertEntityType(entityType)));
+      const pinned = new Set(scoped.pinIds(assertEntityType(entityType)));
       return index.list(entityType).map(({ canwrite_base, canwrite, ...r }) => ({
         ...r,
         locked: r.locked === 1,
@@ -1876,7 +1166,7 @@ export async function createApp(cfg: AppConfig) {
         rows.forEach((r) => listed.add(r.id));
         if (rows.length < LIST_PAGE) {
           // Verify candidates missing from the paged scan before pruning: an upstream delete mid-scan shifts offsets and can skip a live entry across a page boundary.
-          const pinned = new Set(state.pinIds(cfg.baseUrl, scope, entityType));
+          const pinned = new Set(scoped.pinIds(entityType));
           const candidates = known.filter((id) => !listed.has(id) && !pinned.has(id));
           const gone: number[] = [];
           for (const id of candidates) {
@@ -1897,13 +1187,13 @@ export async function createApp(cfg: AppConfig) {
     },
     "remote.view": async ({ entityType, id, refresh }) => {
       const t = assertEntityType(entityType);
-      const pin = state.pin(cfg.baseUrl, scope, t, id);
+      const pin = scoped.pin(t, id);
       const view = (entity: ElabEntity, source: RemoteView["source"]): RemoteView => ({
         entity,
         html: proxied(t, entity),
         source,
         pinnedAt: pin?.pinnedAt ?? null,
-        savedUploadIds: state.pinFiles(cfg.baseUrl, scope, t, id).map((f) => f.uploadId),
+        savedUploadIds: scoped.pinFiles(t, id).map((f) => f.uploadId),
       });
       const cached = !refresh ? index.entity(t, id) : null;
       if (online && cached && index.hasFreshDetail(t, id)) {
@@ -1914,7 +1204,7 @@ export async function createApp(cfg: AppConfig) {
       }
       try {
         const e = await liveEntity(t, id);
-        void cacheUploads(t, e);
+        void assets.cacheUploads(t, e);
         return view(e, "live");
       } catch (err) {
         // only an unreachable server falls back to the local copy: an HTTP denial (401/403/404) must surface
@@ -1925,57 +1215,6 @@ export async function createApp(cfg: AppConfig) {
         throw err;
       }
     },
-    "remote.pin": async ({ entityType, id, uploadId }) => {
-      const r = await pinEntity(entityType, id, uploadId);
-      emit({ type: "remote.changed" });
-      return r;
-    },
-    "remote.unpin": async ({ entityType, id }) => {
-      const t = assertEntityType(entityType);
-      state.deletePin(cfg.baseUrl, scope, t, assertId(id));
-      offline.remove("pins", t, id);
-      emit({ type: "remote.changed" });
-      return { pinned: false };
-    },
-    "remote.pinNoteLinks": async ({ path: raw }) => {
-      const path = notePath(raw);
-      const { text } = await ws.read(path);
-      const meta = readMeta(text);
-      const b = lookup(path, meta);
-      const refs = [...(b?.entityId != null ? [`${b.entityType}/${b.entityId}`] : []), ...refsOf(path, text, meta)];
-      const targets = [...new Set(refs)].map((r) => {
-        const [t, id] = r.split("/");
-        return { entityType: t as EntityType, id: Number(id) };
-      });
-      let savedFiles = 0;
-      let skippedFiles = 0;
-      try {
-        for (const t of targets) {
-          const r = await pinEntity(t.entityType, t.id);
-          savedFiles += r.savedUploadIds.length;
-          skippedFiles += r.skippedUploads.length;
-        }
-      } finally {
-        emit({ type: "remote.changed" });
-      }
-      return { targets, savedFiles, skippedFiles };
-    },
-    "remote.attachment": async ({ entityType, id, uploadId }) => {
-      const f = await uploadFile(entityType, id, uploadId, true);
-      const textPreview = f.bytes.length <= TEXT_PREVIEW_MAX ? utf8(f.bytes) : null;
-      return {
-        entityType,
-        id,
-        uploadId,
-        realName: f.realName,
-        mimeType: ASSET_MIME[extname(f.realName).toLowerCase()] ?? "application/octet-stream",
-        size: f.bytes.length,
-        sha256: f.sha256,
-        path: f.path,
-        pinned: f.pinned,
-        ...(textPreview !== null && { textPreview }),
-      };
-    },
     "remote.duplicate": async ({ entityType: rawType, id: rawId, path: raw }) => {
       const entityType = assertEntityType(rawType);
       const id = assertId(rawId);
@@ -1984,86 +1223,14 @@ export async function createApp(cfg: AppConfig) {
       const e = await client.entity(entityType, id);
       const path = given ?? (await freePath(entryStem(today(), e.title)));
       const bind = newNoteBinding(path, entityType);
-      const staged = await stageUploads(entityType, e, renderedHtml(e) ?? "", true);
+      const staged = await review.stageUploads(entityType, e, renderedHtml(e) ?? "", true);
       if (await ws.exists(path)) throw new Error(`${path} already exists`);
       // `installNote` creates the file exclusively: a note saved at `path` during the download is never touched
-      return importEntry(path, asIs(e), staged, async (body, attachments) => {
+      return review.importEntry(path, asIs(e), staged, async (body, attachments) => {
         const front = setMeta("", { title: `${e.title} (copy)`, tags: entityTags(e), attachments });
         await installNote(path, `${front}\n${body}`, bind);
         return open(path);
       });
-    },
-    "bookings.list": async ({ from, to, live: requireLive, checkId }) => {
-      const span = [wallMinute(from), wallMinute(to)] as const;
-      try {
-        const read = { at: wallHere(), bookings: await bookings(...span) };
-        index.putBookings(span.join("/"), read);
-        if (checkId === undefined) return read;
-        const present = await client.request("GET", `event/${assertId(checkId, "checkId")}`).then(
-          () => true,
-          (e) => {
-            if (e instanceof HttpError && e.status === 404) return false;
-            throw e;
-          },
-        );
-        return { ...read, present };
-      } catch (e) {
-        const kept =
-          !requireLive && checkId === undefined && e instanceof LostResponse && index.bookings(span.join("/"));
-        if (!kept) throw e;
-        return kept;
-      }
-    },
-    "bookings.create": async ({ itemId, title, start: from, end: to }) => {
-      const id = assertId(itemId, "itemId");
-      const name = String(title);
-      const { start, end } = bookedTime(from, to);
-      const had = await bookings(start, end).then(
-        (l) => new Set(l.map((b) => b.id)),
-        () => null,
-      );
-      return changeBooking(
-        () => client.request("POST", `events/${id}`, { title: name, start, end }),
-        async () =>
-          had !== null &&
-          (await bookings(start, end)).some(
-            (b) =>
-              !had.has(b.id) &&
-              b.itemId === id &&
-              b.userid === me.userid &&
-              b.start === start &&
-              b.end === end &&
-              b.title === name,
-          ),
-      );
-    },
-    "bookings.update": async ({ id, ...p }) => {
-      const event = `event/${assertId(id)}`;
-      const change: Record<string, unknown> =
-        p.target === "datetime"
-          ? { ...bookedTime(p.start, p.end), ...(p.title !== undefined && { title: p.title }) }
-          : p.target === "title"
-            ? { title: p.title }
-            : { id: p.entityId === null ? null : assertId(p.entityId, "entityId") };
-      return changeBooking(
-        () => client.request("PATCH", event, { target: p.target, ...change }),
-        async () => {
-          const now = (await client.request("GET", event)).json;
-          const same = { ...now, start: wallMinute(now.start), end: wallMinute(now.end), id: now[p.target] };
-          return Object.entries(change).every(([k, v]) => same[k] === v);
-        },
-      );
-    },
-    "bookings.delete": async ({ id }) => {
-      const event = `event/${assertId(id)}`;
-      return changeBooking(
-        () => client.request("DELETE", event),
-        () =>
-          client.request("GET", event).then(
-            () => false,
-            (e) => e instanceof HttpError && e.status === 404,
-          ),
-      );
     },
     search: async ({ q }) =>
       index.search(q).map((r) => {
@@ -2080,254 +1247,6 @@ export async function createApp(cfg: AppConfig) {
         };
       }),
     catalog: async ({ entityType }) => catalog(entityType),
-    "publish.review": async ({ path: raw }) => {
-      const path = visiblePath(raw);
-      const { text, sha256: sourceSha256 } = await ws.read(path);
-      const { raw: rawMeta, meta, error: metaErr } = parseFrontmatter(text);
-      const b = await bindNote(path, meta);
-      const compiled = compiledOf(path, text);
-      const remote = await live(b);
-      const cat = await catalog(b.entityType);
-      const blockers: PublishBlocker[] = [];
-      if (metaErr !== null) blockers.push({ kind: "invalidFrontmatter", detail: metaErr });
-      const pick = (list: ElabCatalogEntry[], name: string | undefined, kind: "unknownCategory" | "unknownStatus") => {
-        if (name === undefined) return undefined;
-        const hit = list.find((c) => c.title === name);
-        if (!hit) blockers.push({ kind, name });
-        return hit?.id;
-      };
-      const title = titleOf(path, text, meta);
-      const category = pick(cat.categories, meta.category, "unknownCategory");
-      const statusId = pick(cat.statuses, meta.status, "unknownStatus");
-      const fields: PublishFields = { title, category: category ?? null, status: statusId ?? null };
-      const blobs = new Map<string, Uint8Array>();
-      const slotAssets = new Map<number, PinnedReviewAsset>();
-      const slots: Approval["slots"] = [];
-      const attachments: AttachmentPlanRow[] = [];
-      for (const s of compiled.slots) {
-        const bytes = await ws.readBytes(s.relPath).catch((e: Error) => e);
-        if (bytes instanceof Error) {
-          if (bytes instanceof Disconnected) blockers.push({ kind: "disconnectedAttachment", path: s.relPath });
-          else if (bytes instanceof TooLarge) blockers.push({ kind: "tooLargeAttachment", path: s.relPath });
-          else blockers.push({ kind: "missingAttachment", path: s.relPath });
-          attachments.push({ ...s, sha256: "", action: "missing", uploadId: null });
-          continue;
-        }
-        const h = sha256(bytes);
-        blobs.set(h, bytes);
-        slotAssets.set(s.slotId, { bytes, realName: s.realName });
-        slots.push({ ...s, sha256: h });
-        const reuse = remote?.uploads?.find((u) => u.hash === h);
-        attachments.push({ ...s, sha256: h, action: reuse ? "reuse" : "upload", uploadId: reuse?.id ?? null });
-      }
-      for (const [tok, n] of compiled.template.matchAll(/elabox-slot:(\d+)/g))
-        if (!compiled.slots.some((s) => s.slotId === Number(n))) blockers.push({ kind: "unallocatedSlot", token: tok });
-      const remoteTags = remote ? entityTags(remote) : [];
-      const remoteLinks = remote ? entityLinks(remote) : [];
-      for (const l of meta.links ?? []) if (!LINK_RE.test(l)) blockers.push({ kind: "invalidLink", link: l });
-      const tagsToAdd = (meta.tags ?? []).filter((t) => !remoteTags.includes(t));
-      const links = [...new Set([...(meta.links ?? []), ...compiled.refs])].filter(
-        (l) => l !== `${b.entityType}/${b.entityId}`,
-      );
-      const linksToAdd = links.filter((l) => LINK_RE.test(l) && !remoteLinks.includes(l));
-      const allLocalSteps = state.localSteps(b.id);
-      const draftSteps: DraftStep[] = allLocalSteps
-        .filter((s) => b.entityId === null || s.remoteStepId === null)
-        .map(({ ordinal, body, finished }) => ({ ordinal, body, finished }));
-      const stepGoals: StepGoal[] =
-        b.entityId === null
-          ? []
-          : allLocalSteps
-              .filter((s): s is typeof s & { remoteStepId: number } => s.remoteStepId !== null)
-              .map((s) => ({ ordinal: s.ordinal, stepId: s.remoteStepId, body: s.body, finished: s.finished }));
-      // a linked Step is only toggled when it is still the Step the reviewer sees (id AND body)
-      const liveSteps = remote?.steps ?? [];
-      for (const g of stepGoals) {
-        const st = liveSteps.find((x) => x.id === g.stepId);
-        if (!st) blockers.push({ kind: "stepMissing", body: g.body });
-        else if (st.body !== g.body) blockers.push({ kind: "stepEdited", body: g.body, remoteBody: st.body });
-        // the job would halt at this goal after its earlier writes: refuse before any effect instead
-        else if ((st.finished === 1) !== g.finished && st.deadline !== null && st.deadline !== "")
-          blockers.push({ kind: "stepHasDeadline", body: g.body });
-      }
-      if (remote?.locked === 1) blockers.push({ kind: "locked" });
-      if (b.kernel.job) blockers.push({ kind: "jobActive", phase: b.kernel.job.phase });
-      const base = b.baseRemote;
-      const remoteFp = remote ? fingerprint(remote) : null;
-      const remoteChanged = !!(b.entityId !== null && (base === null || (remoteFp !== null && base.fp !== remoteFp)));
-      if (remoteChanged) blockers.push({ kind: "remoteChanged" });
-      // a present `permissions` key (even `null` or empty) must parse: only an absent one means team defaults
-      const declared = Object.hasOwn(rawMeta, "permissions");
-      const perms = declared ? parsePerms(rawMeta.permissions) : visibilityPerms(meta, remote);
-      if (declared && !perms) blockers.push({ kind: "invalidPermissions" });
-      const conflictish = (l: string | null, bs: string | null, r: string | null) =>
-        remote !== null && base !== null && r !== bs && l !== bs && l !== r;
-      const row = (field: string, l: string | null, bs: string | null, r: string | null): FieldDiff => ({
-        field,
-        local: l,
-        base: bs,
-        remote: r,
-        conflict: conflictish(l, bs, r),
-      });
-      const catName = (id: number | null | undefined) =>
-        id == null ? null : (cat.categories.find((c) => c.id === id)?.title ?? String(id));
-      const stName = (id: number | null | undefined) =>
-        id == null ? null : (cat.statuses.find((c) => c.id === id)?.title ?? String(id));
-      const fieldRows: FieldDiff[] = [
-        row("title", title, base?.title ?? null, remote?.title ?? null),
-        row("category", meta.category ?? catName(remote?.category), catName(base?.category), catName(remote?.category)),
-        row("status", meta.status ?? stName(remote?.status), stName(base?.status), stName(remote?.status)),
-        row(
-          "tags",
-          [...new Set([...remoteTags, ...(meta.tags ?? [])])].sort().join(", "),
-          base?.tags.join(", ") ?? null,
-          remote ? remoteTags.join(", ") : null,
-        ),
-        row(
-          "links",
-          [...new Set([...remoteLinks, ...links])].sort().join(", "),
-          base?.links.join(", ") ?? null,
-          remote ? remoteLinks.join(", ") : null,
-        ),
-      ];
-      if (perms) {
-        const view = (p: Perms | null, k: "canread" | "canwrite") => p && `${p[`${k}_base`]} ${p[k]}`;
-        const [bp, rp] = [base && permsOf(base), remote && permsOf(remote)];
-        fieldRows.push(
-          row("canread", view(perms, "canread"), view(bp, "canread"), view(rp, "canread")),
-          row("canwrite", view(perms, "canwrite"), view(bp, "canwrite"), view(rp, "canwrite")),
-        );
-      }
-      if (meta.date !== undefined) fieldRows.push(row("date", meta.date, base?.date ?? null, remote?.date ?? null));
-      fieldRows.push({
-        field: "remote changed since last publish",
-        local: null,
-        base: base?.fp ?? null,
-        remote: remoteFp,
-        conflict: remoteChanged,
-      });
-      const approval: PendingReview["approval"] = {
-        template: compiled.template,
-        slots,
-        dest: b.entityId === null ? "createNew" : { existing: { entityId: b.entityId } },
-        fields,
-        tags: tagsToAdd,
-        links: linksToAdd,
-        steps: draftSteps,
-        stepGoals,
-        perms,
-        remoteFp,
-      };
-      const localSteps = JSON.stringify(allLocalSteps);
-      // Content-addressed: the same unchanged note reviews to the same id in any process (CLI `review` → `publish --approve`).
-      const reviewId = sha256(
-        JSON.stringify({
-          baseUrl: cfg.baseUrl,
-          scope,
-          entityType: b.entityType,
-          path,
-          sourceSha256,
-          bindingId: b.id,
-          baseFp: base?.fp ?? null,
-          localSteps,
-          approval,
-          blockers,
-        }),
-      );
-      const preview = compiled.template.replace(
-        /elabox-slot:(\d+)/g,
-        (_t, n: string) => `/review-asset/${reviewId}/${n}`,
-      );
-      const effectivePerms = perms ?? (remote ? permsOf(remote) : null);
-      const sharedPerms = effectivePerms ? hasSharedTargets(effectivePerms.canread, effectivePerms.canwrite) : false;
-      const review: PublishReview = {
-        reviewId,
-        path,
-        sourceSha256,
-        dest: { entityType: b.entityType, entityId: b.entityId },
-        locked: remote?.locked === 1,
-        fields: fieldRows,
-        bodyHtml: {
-          local: preview,
-          base:
-            base && b.entityId !== null
-              ? proxiedHtml(b.entityType, b.entityId, renderedHtml(base), base.uploads ?? [])
-              : base
-                ? renderedHtml(base)
-                : null,
-          remote: remote ? proxiedHtml(b.entityType, remote.id, renderedHtml(remote), remote.uploads ?? []) : null,
-        },
-        attachments,
-        csvNotice: compiled.csv.map(
-          (p) =>
-            `${p} is shown as a read-only local preview only; attach a PNG (or similar) for figures that must be part of the record.`,
-        ),
-        steps: [
-          ...draftSteps.map(({ body, finished }) => ({ body, finished })),
-          ...stepGoals.map(({ body, finished }) => ({ body, finished })),
-        ],
-        tagsToAdd,
-        linksToAdd,
-        blockers,
-        remoteChanged,
-        visibility: effectivePerms
-          ? {
-              read: effectivePerms.canread_base,
-              write: effectivePerms.canwrite_base,
-              ...(declared && { custom: true }),
-              ...(sharedPerms && { shared: true }),
-            }
-          : declared
-            ? { read: 0, write: 0, custom: true }
-            : null,
-      };
-      reviews.delete(reviewId); // a re-review of unchanged inputs becomes the newest entry again
-      reviewAssets.delete(reviewId);
-      if (reviews.size >= 32) {
-        const oldest = reviews.keys().next().value;
-        if (oldest) reviews.delete(oldest);
-      }
-      if (reviewAssets.size >= 32) {
-        const oldest = reviewAssets.keys().next().value;
-        if (oldest) reviewAssets.delete(oldest);
-      }
-      reviewAssets.set(reviewId, slotAssets);
-      reviews.set(reviewId, {
-        bindingId: b.id,
-        entityType: b.entityType,
-        baseFp: base?.fp ?? null,
-        source: text,
-        blobs,
-        blockers,
-        path,
-        sourceSha256,
-        localSteps,
-        approval,
-      });
-      return review;
-    },
-    "publish.approve": async ({ reviewId, approvalId }) => {
-      if (typeof approvalId !== "string" || !/^[0-9a-f-]{36}$/.test(approvalId))
-        throw new Error("approvalId must be a UUID");
-      const running = approving.get(approvalId); // no await before `set`: two at once must not both miss it
-      if (running) return running;
-      const prior = state.approvalByKey(approvalId);
-      if (prior) return publishStatus(state.bindingById(prior.bindingId), approvalId);
-      const first = approve(reviewId, approvalId).finally(() => approving.delete(approvalId));
-      approving.set(approvalId, first);
-      return first;
-    },
-    "publish.status": async ({ path, approvalId }) => publishStatus(await lookupNote(path), approvalId),
-    "publish.resolve": async ({ path, action, approvalId }) => {
-      const b = binding(path) ?? (await bindNote(path));
-      const check = sameJob(approvalId);
-      if (action !== "cancel") await ensureVerified();
-      if (action === "cancel") await outbox.dispatch(b.id, "cancel", check);
-      else if (action === "retry") await outbox.dispatch(b.id, "retry", check);
-      else if (action === "adoptRemote") await outbox.adopt(b.id, undefined, check);
-      else throw new Error("unknown action");
-      return publishStatus(state.bindingById(b.id));
-    },
     "steps.list": async ({ path }) => steps(path),
     "steps.set": async ({ path: raw, id, localIndex, body, finished }) => {
       const path = visiblePath(raw);
@@ -2388,12 +1307,11 @@ export async function createApp(cfg: AppConfig) {
     },
     "attachments.list": async ({ path: raw }) => {
       const path = visiblePath(raw);
-      const local = await assets((await noteInfo(path)).slots);
+      const local = await noteAssets((await noteInfo(path)).slots);
       const b = await lookupNote(path);
       if (!b || b.entityId === null) return { local, remote: [] };
       const cached = index.entity(b.entityType, b.entityId);
-      const fallback = () =>
-        cached?.uploads ?? state.pin(cfg.baseUrl, scope, b.entityType, b.entityId!)?.entity.uploads ?? [];
+      const fallback = () => cached?.uploads ?? scoped.pin(b.entityType, b.entityId!)?.entity.uploads ?? [];
       // any upstream failure falls back to the cache: local attachments must stay visible
       if (online && index.hasFreshDetail(b.entityType, b.entityId)) return { local, remote: fallback() };
       return { local, remote: await live(b).then((e) => e?.uploads ?? [], fallback) };
@@ -2407,7 +1325,7 @@ export async function createApp(cfg: AppConfig) {
         (err) => {
           if (!(err instanceof LostResponse)) throw err; // an HTTP denial (401/403/404) must surface
           const cached = index.entity(at.t, at.id);
-          const pin = state.pin(cfg.baseUrl, scope, at.t, at.id);
+          const pin = scoped.pin(at.t, at.id);
           if (!cached && !pin) throw err;
           return cached?.comments ?? pin?.entity.comments ?? [];
         },
@@ -2467,24 +1385,6 @@ export async function createApp(cfg: AppConfig) {
     }
     throw new Error(`asset is not attached to a visible note: ${path}`);
   }
-  async function belongsTo(entityType: EntityType, id: number, uploadId: number) {
-    const has = (e: ElabEntity | null | undefined) => (e?.uploads ?? []).some((u) => u.id === uploadId);
-    const cached = index.entity(entityType, id);
-    if (index.hasFreshDetail(entityType, id) && has(cached)) return;
-    const belongs = await client.entity(entityType, id).then(
-      (e) => {
-        index.putEntity(entityType, e);
-        return has(e);
-      },
-      (err) => {
-        // offline, a pin or the index that already lists the upload vouches for it
-        if (err instanceof LostResponse && (has(state.pin(cfg.baseUrl, scope, entityType, id)?.entity) || has(cached)))
-          return true;
-        throw err;
-      },
-    );
-    if (!belongs) throw new Error(`upload #${uploadId} does not belong to ${entityType}/${id}`);
-  }
 
   /** A call from another device, whatever carried it: the one gate of `REMOTE_ACCESS`. No answer names a path of this machine. */
   async function remoteCall(method: RpcMethod, raw: unknown, access: DeviceAccess, sid: string): Promise<unknown> {
@@ -2496,7 +1396,7 @@ export async function createApp(cfg: AppConfig) {
       );
     try {
       const p = await checked(method, raw);
-      if (method === "asset.put") return await putChunk(sid, p as RpcMethods["asset.put"]["params"]);
+      if (method === "asset.put") return await assets.putChunk(sid, p as RpcMethods["asset.put"]["params"]);
       if (method === "session.info") return { ...(await handlers["session.info"]({})), notesDir: null };
       if (method === "search") {
         if (typeof p.q !== "string") throw new Error("invalid search query");
@@ -2519,7 +1419,7 @@ export async function createApp(cfg: AppConfig) {
           const uploadId = assertId(p.uploadId, "uploadId");
           // what is only read from this computer is only looked up here, too
           if (method !== "asset.peek" && !(method === "asset.get" && p.localOnly === true))
-            await belongsTo(entityType, id, uploadId);
+            await assets.belongsTo(entityType, id, uploadId);
         }
       }
       return await run(method, p);
@@ -2532,7 +1432,7 @@ export async function createApp(cfg: AppConfig) {
   }
 
   // pins are durable: a deleted (disposable) index gets their entities and search rows back
-  for (const p of state.pins(cfg.baseUrl, scope)) {
+  for (const p of scoped.pins()) {
     const cur = index.entity(p.entityType, p.entity.id);
     if (!cur || cur.modified_at < p.entity.modified_at || (cur.modified_at === p.entity.modified_at && !cur.uploads))
       index.putEntity(p.entityType, p.entity);
@@ -2555,16 +1455,11 @@ export async function createApp(cfg: AppConfig) {
     me,
     scope,
     binding,
-    upload,
+    upload: assets.upload,
     readVisibleAsset: (path: string, max?: number) => ws.readBytes(filePath(path), max),
-    reviewAsset(reviewId: string, slotId: number): PinnedReviewAsset | null {
-      return reviewAssets.get(reviewId)?.get(slotId) ?? null;
-    },
-    uploadFile,
-    localUpload(entityType: EntityType, id: number, uploadId: number) {
-      listedUpload(entityType, id, uploadId);
-      return heldUpload(entityType, id, uploadId);
-    },
+    reviewAsset: review.reviewAsset,
+    uploadFile: assets.uploadFile,
+    localUpload: assets.localUpload,
     verify: ensureVerified,
     /**
      * Outbox crash recovery once the account is verified live; offline it waits for the next call (resume,
@@ -2586,15 +1481,7 @@ export async function createApp(cfg: AppConfig) {
     },
     revalidateDirect: () => direct.revalidate(),
     reconnectRelay: () => relay.reconnect(),
-    trackUiClient() {
-      uiClients++;
-      let done = false;
-      return () => {
-        if (done) return;
-        done = true;
-        if (--uiClients === 0) void handlers["relay.pairing"]({ open: false }).catch(() => {});
-      };
-    },
+    trackUiClient: views.trackUiClient,
     async call<M extends RpcMethod>(method: M, params: RpcMethods[M]["params"]): Promise<RpcMethods[M]["result"]> {
       if (typeof method !== "string" || !Object.hasOwn(handlers, method))
         throw new Error(`unknown method ${String(method)}`);
@@ -2703,10 +1590,7 @@ export async function createApp(cfg: AppConfig) {
     watchedFolders: () => figures.watched,
     close() {
       closed = true;
-      clearTimeout(putSweepTimer);
-      dropReading();
-      puts.clear();
-      pages.close();
+      assets.close();
       figures.close();
       relay.stop();
       direct.stop();

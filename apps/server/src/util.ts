@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { permsOf, VISIBILITY, type ElabEntity, type NoteMeta, type Perms } from "@elabox/protocol";
+import { dirname, posix } from "node:path";
+import { decodeAttr, readMeta, splitFrontmatter } from "@elabox/notemd";
+import { permsOf, VISIBILITY, type ElabEntity, type EntityType, type NoteMeta, type Perms } from "@elabox/protocol";
 import type { BaseSnapshot, LocalSlotSnap } from "./store.ts";
 
 export const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
@@ -127,6 +128,39 @@ export function visibilityPerms(meta: NoteMeta, cur: PermFields | null): Perms |
   };
   return cur && JSON.stringify(next) === JSON.stringify(from) ? null : next;
 }
+
+export const LINK_RE = /^(items|experiments)\/\d+$/;
+
+export const noteDirOf = (path: string) => (posix.dirname(path) === "." ? "" : posix.dirname(path));
+
+export const titleOf = (path: string, text: string, meta = readMeta(text)) =>
+  meta.title ?? /^#\s+(.+)$/m.exec(splitFrontmatter(text).body)?.[1]?.trim() ?? posix.basename(path, ".md");
+
+export const renderedHtml = (e: {
+  content_type: number;
+  body: string | null;
+  body_html?: string | null;
+}): string | null => (e.content_type === 1 ? e.body : (e.body_html ?? e.body));
+
+/** Rewrite `app/download.php?f=…` URLs of a stored/remote body to the server's authenticated proxy. */
+export function proxiedHtml(
+  t: EntityType,
+  entityId: number,
+  html: string | null,
+  uploads: { id: number; long_name: string }[],
+): string | null {
+  if (html === null) return null;
+  return html.replace(/(src|href)="(?:[^"]*\/)?app\/download\.php\?([^"]*)"/g, (all, attr: string, q: string) => {
+    const f = new URLSearchParams(q.replace(/&amp;/g, "&")).get("f");
+    const u = uploads.find((x) => x.long_name === f);
+    return u ? `${attr}="/remote-upload/${t}/${entityId}/${u.id}"` : all;
+  });
+}
+
+export const uploadRefs = (html: string) =>
+  new Set(
+    [...html.matchAll(/app\/download\.php\?([^"'\s>]*)/g)].map((m) => new URLSearchParams(decodeAttr(m[1]!)).get("f")),
+  );
 
 export function snapshot(e: ElabEntity, localSlots: LocalSlotSnap[] = []): BaseSnapshot {
   return {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { lstat, mkdir, open, opendir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isResearch, RESEARCH } from "@elabox/notemd";
 import { MAX_FILE, type FileEntry, type FileList, type ResearchState, type SaveResult } from "@elabox/protocol";
 import { sha256 } from "./util.ts";
@@ -59,6 +59,18 @@ export function checkRoots(notesDir: string, researchRoot: string | null) {
   if (!isAbsolute(researchRoot)) throw new Error("the research root must be an absolute path");
   if (within(notesDir, researchRoot)) throw new Error("the research root must not be inside the notes folder");
 }
+
+/** A user-visible path in the notes folder: normalized, and never a hidden segment. */
+export function visiblePath(path: string): string {
+  const p = posix.normalize(path.split(sep).join("/")).replace(/\/+$/, ""); // POSIX keeps a literal `\` in names
+  if (p === "" || p.startsWith("/") || isResearch(p) || p.split("/").some((seg) => seg.startsWith(".")))
+    throw new Error(`hidden or outside path: ${path}`);
+  return p;
+}
+
+/** `visiblePath`, or `research:` and such a path under the research root. */
+export const filePath = (path: string) =>
+  isResearch(path) ? RESEARCH + visiblePath(path.slice(RESEARCH.length)) : visiblePath(path);
 
 export class Workspace {
   readonly root: string;
@@ -325,25 +337,12 @@ export class Workspace {
     return this.serialize(rel, fn);
   }
 
-  /** Compare-and-swap save: writes only if the disk bytes still hash to what the buffer was opened from. */
-  async save(rel: string, text: string, openSha256: string): Promise<SaveResult> {
-    return this.serialize(rel, async (p) => {
-      const disk = await readFile(p).then(
-        (bytes) => ({ text: bytes.toString("utf8"), sha256: sha256(bytes) }),
-        () => null,
-      );
-      const diskSha = disk?.sha256 ?? "";
-      if (diskSha !== openSha256) return { ok: false, conflict: { diskText: disk?.text ?? "", diskSha256: diskSha } };
-      await mkdir(dirname(p), { recursive: true });
-      const tmp = `${p}.elabox-${process.pid}-${randomUUID()}.tmp`;
-      await writeFile(tmp, text);
-      await rename(tmp, p);
-      return { ok: true, sha256: sha256(text) };
-    });
-  }
-
-  /** Compare-and-swap append: reads raw bytes, verifies openSha256, and appends atomically under the file lock. */
-  async append(rel: string, appendText: string, openSha256: string): Promise<{ res: SaveResult; nextText: string }> {
+  /** Atomic CAS replacement on raw bytes: preserves existing bytes verbatim when `build` extends them. */
+  private casReplace(
+    rel: string,
+    openSha256: string,
+    build: (cur: Buffer) => Buffer | null,
+  ): Promise<{ res: SaveResult; bytes: Buffer | null }> {
     return this.serialize(rel, async (p) => {
       const diskBytes = await readFile(p).catch((e: NodeJS.ErrnoException) => {
         if (e?.code === "ENOENT") return null;
@@ -353,22 +352,32 @@ export class Workspace {
       if (diskSha !== openSha256)
         return {
           res: { ok: false, conflict: { diskText: diskBytes?.toString("utf8") ?? "", diskSha256: diskSha } },
-          nextText: "",
+          bytes: null,
         };
       const curBytes = diskBytes ?? Buffer.alloc(0);
-      if (appendText.length === 0) return { res: { ok: true, sha256: diskSha }, nextText: curBytes.toString("utf8") };
-      const needNewline = curBytes.length > 0 && curBytes[curBytes.length - 1] !== 0x0a;
-      const nextBytes = Buffer.concat([
-        curBytes,
-        ...(needNewline ? [Buffer.from("\n", "utf8")] : []),
-        Buffer.from(appendText, "utf8"),
-      ]);
+      const nextBytes = build(curBytes);
+      if (nextBytes === null) return { res: { ok: true, sha256: diskSha }, bytes: curBytes };
       await mkdir(dirname(p), { recursive: true });
       const tmp = `${p}.elabox-${process.pid}-${randomUUID()}.tmp`;
       await writeFile(tmp, nextBytes);
       await rename(tmp, p);
-      return { res: { ok: true, sha256: sha256(nextBytes) }, nextText: nextBytes.toString("utf8") };
+      return { res: { ok: true, sha256: sha256(nextBytes) }, bytes: nextBytes };
     });
+  }
+
+  /** Compare-and-swap save: writes only if the disk bytes still hash to what the buffer was opened from. */
+  async save(rel: string, text: string, openSha256: string): Promise<SaveResult> {
+    return (await this.casReplace(rel, openSha256, () => Buffer.from(text, "utf8"))).res;
+  }
+
+  /** Compare-and-swap append: reads raw bytes, verifies openSha256, and appends atomically under the file lock. */
+  async append(rel: string, appendText: string, openSha256: string): Promise<{ res: SaveResult; nextText: string }> {
+    const { res, bytes } = await this.casReplace(rel, openSha256, (cur) => {
+      if (appendText.length === 0) return null;
+      const needNewline = cur.length > 0 && cur[cur.length - 1] !== 0x0a;
+      return Buffer.concat([cur, ...(needNewline ? [Buffer.from("\n", "utf8")] : []), Buffer.from(appendText, "utf8")]);
+    });
+    return { res, nextText: bytes ? bytes.toString("utf8") : "" };
   }
 
   watch(onChange: (rel: string) => void): FSWatcher {

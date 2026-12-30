@@ -10,7 +10,7 @@ import {
 } from "@elabox/protocol";
 import { ElabClient, LostResponse } from "./elab.ts";
 import { step } from "./kernel.ts";
-import type { BaseSnapshot, BindingRow, IndexStore, LocalSlotSnap, StateStore } from "./store.ts";
+import type { BaseSnapshot, BindingRow, IndexStore, LocalSlotSnap, ScopedState, StateStore } from "./store.ts";
 import { contentFp, fingerprint, snapshot } from "./util.ts";
 
 interface Outcome {
@@ -26,25 +26,22 @@ export class Outbox {
   private running = new Map<number, Promise<void>>();
 
   private state: StateStore;
+  private scoped: ScopedState;
   private index: IndexStore;
   private client: ElabClient;
-  private baseUrl: string;
-  private scope: string;
   private onChange: (b: BindingRow) => void;
 
   constructor(
     state: StateStore,
+    scoped: ScopedState,
     index: IndexStore,
     client: ElabClient,
-    baseUrl: string,
-    scope: string,
     onChange: (b: BindingRow) => void = () => {},
   ) {
     this.state = state;
+    this.scoped = scoped;
     this.index = index;
     this.client = client;
-    this.baseUrl = baseUrl;
-    this.scope = scope;
     this.onChange = onChange;
   }
 
@@ -149,7 +146,7 @@ export class Outbox {
 
   /** Crash recovery at startup: scoped to current (baseUrl, scope) bindings only. */
   async recover(): Promise<void> {
-    for (const id of this.state.bindingIds(this.baseUrl, this.scope)) {
+    for (const id of this.scoped.bindingIds()) {
       // One faulty binding row (even an undecodable one) must never abort startup recovery of the others.
       try {
         const b = this.state.bindingById(id);
