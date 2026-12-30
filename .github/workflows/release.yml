@@ -6,22 +6,9 @@ permissions:
   contents: read
 concurrency: release
 jobs:
-  verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          lean: true
-      - run: pnpm check
-      - run: |
-          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
-          xvfb-run -a pnpm test
-  # a draft until every platform has uploaded: no app is offered a version it cannot download yet
+  # Fail fast on an already-published version and open the draft before fanning out verify and build in parallel.
+  # No app sees the release until publish flips draft=false after both verify and every platform build succeed.
   draft:
-    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -42,6 +29,20 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  verify:
+    needs: draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          lean: true
+      - run: pnpm check
+      - run: |
+          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
+          xvfb-run -a pnpm test
   build:
     needs: draft
     permissions:
@@ -105,7 +106,7 @@ jobs:
           TAG: ${{ needs.draft.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   publish:
-    needs: [draft, build]
+    needs: [verify, draft, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
