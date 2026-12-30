@@ -1,10 +1,3 @@
-/**
- * The elabox lab-note Markdown dialect: CommonMark + GFM tables/strikethrough, raw HTML
- * (`<sub>`, `<sup>`, `<br>`, `<details>`, the canonical `<figure>`), and TeX math.
- *
- * Math is tokenized by markdown-it rules that run before emphasis/links, so `$a*b*c$` keeps its `*`,
- * a `$` inside a code span/fence stays code, and `\$100` (CommonMark escape) stays a literal dollar.
- */
 import MarkdownIt, { type StateBlock, type StateInline } from "markdown-it";
 
 const DOLLAR = 0x24,

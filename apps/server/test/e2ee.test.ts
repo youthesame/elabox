@@ -1,4 +1,3 @@
-/** The isomorphic handshake + sealed channel (WebCrypto Ed25519 / X25519 / HKDF / AES-GCM). */
 import { describe, expect, test } from "vitest";
 import {
   b64u,

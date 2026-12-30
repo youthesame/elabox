@@ -1,7 +1,3 @@
-/**
- * Lab Note Acceptance Test (rich editor side): opening and toggling never changes a byte, a 1-char
- * edit far away re-serializes only that paragraph, and a second rich save is identical.
- */
 import { Editor, type JSONContent } from "@tiptap/core";
 import { afterEach, describe, expect, test } from "vitest";
 import { compile, splitFrontmatter } from "@elabox/notemd";

@@ -1,8 +1,3 @@
-/**
- * The port other devices reach this computer on without a relay: whom Tailscale vouches for, and what the port
- * answers to whom. The connection's ends are injected, for a test's own are always loopback; everything else is
- * real sockets.
- */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";

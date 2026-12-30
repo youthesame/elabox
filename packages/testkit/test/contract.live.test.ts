@@ -1,4 +1,3 @@
-/** Live run against the pinned elabftw/elabimg:6.0.9 container (`pnpm contract`). */
 import { describe } from "vitest";
 import { contractSuite } from "../src/contract.ts";
 

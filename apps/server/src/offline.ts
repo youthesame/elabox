@@ -1,9 +1,3 @@
-/**
- * Offline attachment files under `<dataDir>/offline/<scopeKey>/`: `pins/` (kept until unpinned) and `cache/`
- * (disposable on-demand reads), each at `<entityType>/<entityId>/<uploadId>/attachment<ext>`. The fixed stem
- * keeps remote file names out of the path (no traversal, no Windows device names) while the extension lets OS
- * and AI tools open the file. Files are written atomically as `0444` and verified by SHA-256 on every read.
- */
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,

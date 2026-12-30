@@ -1,10 +1,3 @@
-/**
- * TypeScript twin of `spec/lean/Elabox/Relay.lean`: relay authorization, pairing window, device keys
- * and the 2-generation SPA manifest as one pure `relayStep(state, event) → [state, effects]`. The
- * Worker entrypoint runs it for the `/s/<url-key>/` gate, the Durable Object for the SPA cache, and the
- * host server for pairing and per-frame device authorization. JSON shapes match Lean's derived encoding.
- */
-
 /** Largest SPA asset a generation may hold: 7 MiB, under the 8 MB SQLite row limit of a Durable Object. */
 export const MAX_ASSET = 7340032;
 

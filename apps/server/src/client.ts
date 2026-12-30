@@ -1,7 +1,3 @@
-/**
- * `POST /rpc` over the workspace's `0600` socket. CLI and MCP attach to the running owner (desktop or
- * `elabox serve`) instead of opening a competing SQLite connection.
- */
 import { request } from "node:http";
 import type { RpcMethod, RpcParams, RpcResponse, RpcResult } from "@elabox/protocol";
 

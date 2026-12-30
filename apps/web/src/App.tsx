@@ -1,9 +1,3 @@
-/**
- * The navigator and two sheets of paper: the left one is written on, the right one is looked at. The navigator
- * opens the left sheet, a link inside a text always the right one. Made wide, the navigator is an overview in place
- * of the left sheet: there a click looks at a row on the right, and a second one opens it. The note's editor stays
- * mounted whatever is shown, so its cursor, undo history and unsaved text survive looking something up.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Booking,

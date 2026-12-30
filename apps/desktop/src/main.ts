@@ -1,22 +1,3 @@
-/**
- * Desktop shell. One Electron main process owns the notes folder: the in-process `@elabox/server` App (with
- * Chromium's `net.fetch` / `net.WebSocket` injected), its `0600` socket for the CLI and MCP, and a window
- * serving `apps/web` over `elabox://app/` — no TCP port at all until the user lets other devices connect. It lives
- * in the tray: closing the window keeps the Outbox, the socket and the other devices' connections running; sleep is
- * blocked while it runs, and on resume the Outbox is re-driven and the relay reconnects at once.
- *
- * Connected to another computer's elabox instead (`remote` in `<userData>/config.json`), it is only that window,
- * straight to the host or over its relay: no App, no SQLite, no Outbox, no socket. Switching between the two restarts it.
- *
- *   elabox [--workspace=DIR] [--research-root=DIR] [--base-url=URL] [--quit-on-close] [--user-data-dir=DIR]
- *          [--update-feed=URL] [--smoke-test]
- *
- * The folders come from flags or the user config the CLI reads too; the rest from flags, then ELAB_BASE_URL /
- * ELAB_API_KEY, then `<userData>/config.json` (API key encrypted with `safeStorage`; never stored in
- * plaintext); what is missing, from a first-run prompt. `--smoke-test` boots
- * everything hidden, checks renderer → `elabox://app/rpc` → server → `net.fetch` → eLabFTW and the SSE
- * stream, prints one JSON line, and quits with 0 once its parent disconnects (or stdin closes).
- */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

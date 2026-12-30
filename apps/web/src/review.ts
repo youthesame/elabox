@@ -1,8 +1,3 @@
-/**
- * Publish Review state for the open note. Whether a review may still be approved is never stored: it is
- * derived from the live editor state on every render, so the first keystroke after a review disables
- * Approve at once and no late `publish.review` answer can bring a stale review back.
- */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { NoteMeta, PublishReview } from "@elabox/protocol";
 import type { FileTarget, RemoteRef } from "./library.ts";

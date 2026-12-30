@@ -1,8 +1,3 @@
-/**
- * The wrangler-free deployer against a mock Cloudflare API (intercepted in the injected transport, the
- * same seam the proxy-aware transports use): the request sequence, Workers Paid detection, raw Cloudflare
- * error codes, and that the one-time token is never persisted, logged into files or returned.
- */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";

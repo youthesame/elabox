@@ -1,11 +1,3 @@
-/**
- * Transition-kernel schema: State / Event / Effect of `step(state, observedEvent) -> [state, effects]`.
- *
- * These types are the JSON encoding of `spec/lean/Elabox/Kernel.lean` (Lean's derived ToJson):
- * a nullary constructor is a string, a constructor with arguments is `{ ctor: { arg: value } }`,
- * `Option` is `null | value`. The Lean oracle and the TypeScript kernel exchange exactly these shapes.
- */
-
 export interface Slot {
   slotId: number;
   relPath: string;

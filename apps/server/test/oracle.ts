@@ -1,4 +1,3 @@
-/** `lake exe oracle` as a JSONL subprocess: one request line in, one answer line out, in order. */
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";

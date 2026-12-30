@@ -1,9 +1,3 @@
-/**
- * The host end of the personal relay (docs/internals/remote-security.md): one outbound WebSocket
- * `wss://<worker>/s/<url-key>/ws?role=host` through the injected `net.webSocket` (undici proxy agent or
- * Chromium's `net.WebSocket`), auto-reconnecting with backoff, plus the signed SPA uploads. The devices it
- * announces are sessions of `sessions.ts`; losing or changing the relay ends only those.
- */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 import {

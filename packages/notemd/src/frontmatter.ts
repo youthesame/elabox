@@ -1,7 +1,3 @@
-/**
- * Leading YAML frontmatter. It is split off before the body parser; body edits re-attach the original
- * bytes untouched, and `setMeta` edits only the known keys (unknown keys and comments survive).
- */
 import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { VISIBILITY, type NoteMeta } from "@elabox/protocol";
 

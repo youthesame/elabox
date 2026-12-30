@@ -1,23 +1,3 @@
-/**
- * Isomorphic E2EE over the personal relay (WebCrypto only: browsers, Node 24, workerd).
- *
- * Identities are Ed25519 keys; a device and the host know each other by `fingerprint(publicKey)`
- * (base64url SHA-256), the host's travelling in the pairing URL fragment `#<fingerprint>`.
- *
- * One handshake serves first pairing and every reconnect:
- *
- *   device → host  hello  { commit = H(devEph ‖ devKey ‖ devNonce ‖ name) } (device commits to every input …)
- *   host → device  keys   { eph, host, nonce }                               (… so neither side can grind the SAS)
- *   device → host  prove  { eph, device, nonce, name, sig = Sign_dev(T) }    (device checks fingerprint(host) first)
- *   host → device  accept { sig = Sign_host(T) }                             (mutual authentication)
- *
- * with the transcript `T = H(host ‖ hostEph ‖ hostNonce ‖ devEph ‖ devKey ‖ devNonce ‖ name)`. Both sides
- * show `sas(T)` (6 digits, bound to both ephemeral and both static keys incl. the host fingerprint) while a
- * new device awaits approval. Session keys: X25519(eph, eph') → HKDF-SHA-256(salt T) → one AES-256-GCM key
- * per direction; every sealed frame carries a strictly increasing counter as its IV (replays and reordering
- * are rejected). Sealed frames are `~<base64url(counter ‖ ciphertext)>`; handshake frames are JSON.
- */
-
 export type Bytes = Uint8Array<ArrayBuffer>;
 /** WebCrypto key types, spelled through `crypto.subtle` so they resolve under DOM, Node and workerd typings alike. */
 export type Key = Awaited<ReturnType<typeof globalThis.crypto.subtle.importKey>>;

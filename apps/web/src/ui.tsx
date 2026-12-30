@@ -1,7 +1,3 @@
-/**
- * Shared UI primitives (pure React + CSS): icons, floating panels and menus, sheets, toasts, the in-app form
- * dialog that replaces `window.prompt`, and the theme context.
- */
 import {
   createContext,
   useCallback,

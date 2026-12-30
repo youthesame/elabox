@@ -1,20 +1,3 @@
-/**
- * Adversarial in-memory eLabFTW 6.0.9 API (`FakeElabServer`). It reproduces only behaviour the live
- * contract suite verified against `elabftw/elabimg:6.0.9` — including its traps:
- *   - `Filter::body()` normalization (golden fixtures first, then the measured rules)
- *   - owner PATCH on a `locked: 1` entity succeeds
- *   - Steps `{"action":"finish"}` toggles `finished` and clears `deadline` (non-idempotent)
- *   - link POST without `Content-Type: application/json` → 400
- *   - `If-Match` / `If-Unmodified-Since` ignored; no ETag
- *   - multipart `real_name` kept verbatim, `hash` = SHA-256
- *   - permissions: `canread_base`/`canwrite_base` (10…50) beside `{"teams","users","teamgroups"}` JSON
- *     that is validated and re-serialized MySQL-style (`{"teams": [], …}`)
- *   - Step POST body: line breaks → spaces, trimmed, `Untitled` when empty
- *   - bookings: a UTC offset is dropped, never converted; midnight is stored as `00:00:01`; `scope_events` hides
- *     other people's bookings unless `items[]` names a resource
- *   - revisions: only a body whose length changed by 100 characters makes a new one
- * plus `hold()` to freeze a matching request before or after it is processed (crash tests).
- */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";

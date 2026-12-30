@@ -1,8 +1,3 @@
-/**
- * The relay UI in jsdom: the QR code really scans, the host's Settings → ほかの端末 tab drives deploy / pairing
- * / access / revoke without ever keeping the Cloudflare token, and another device pairs (iOS install hand-off,
- * paste box, SAS), then runs the same app over the E2EE session with what the host lets it do.
- */
 import { createRoot, type Root } from "react-dom/client";
 import jsQR from "jsqr";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";

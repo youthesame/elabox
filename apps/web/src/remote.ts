@@ -1,8 +1,3 @@
-/**
- * A remote client's side: where the page was served from (relay, tailnet or the desktop app), the device's
- * IndexedDB store (its Ed25519 key pair, pinned host fingerprint, cached reads), and the device session that
- * carries `rpc` / `onServerEvent` over whichever WebSocket reaches the host.
- */
 import {
   REMOTE_ACCESS,
   deviceHandshake,

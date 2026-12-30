@@ -1,9 +1,3 @@
-/**
- * `srcDoc` for the sandboxed HTML previews (remote entries, notes being read). The CSP forbids
- * scripts and any non-local image; the text is set by the same prose.css as in the editor, on a repetition of the
- * app's theme tokens (styles.css — the iframe cannot see them), so a preview reads as part of the sheet around it
- * and never flashes white.
- */
 import katex from "katex";
 import interUrl from "./fonts/InterVariable.woff2?url";
 import prose from "./prose.css?raw";

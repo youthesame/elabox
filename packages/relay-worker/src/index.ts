@@ -1,20 +1,3 @@
-/**
- * The personal, frozen relay: one Worker + one SQLite-backed Durable Object on the user's own
- * `https://<slug>.<sub-domain>.workers.dev` (docs/internals/remote-security.md).
- *
- * Entry (stateless): anything outside `/s/<URL_KEY>/` is a 404 decided by `relayStep`'s gate (constant-time
- * key comparison) before the Durable Object is even addressed — no DO wake, no SQLite I/O.
- *
- * `RelayRoom` (inside the capability):
- *   GET  /s/<k>/, /s/<k>/<asset>             the active SPA generation (falls back to the previous one, so
- *                                            open tabs loading lazy chunks never 404), `manifest.webmanifest`
- *   PUT  /s/<k>/_host/asset?gen=&path=       stage an asset (≤ 7 MiB)      } signed by the host key pinned
- *   POST /s/<k>/_host/commit?gen=            switch generations atomically } at deploy (`HOST_KEY`)
- *   GET  /s/<k>/ws?role=host                 the one host socket, after an Ed25519 challenge
- *   GET  /s/<k>/ws                           a client socket: opaque frames relayed to/from the host
- *
- * The relay only ever sees E2EE ciphertext and handshake public keys: no notes, paths or API keys.
- */
 import {
   capKey,
   relayInit,

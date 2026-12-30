@@ -1,4 +1,3 @@
-/** Composition root: stores, workspace, eLabFTW client, Outbox, and the RPC method table. */
 import { EventEmitter } from "node:events";
 import { extname, isAbsolute, join, posix, sep } from "node:path";
 import { existsSync, statSync } from "node:fs";

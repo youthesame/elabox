@@ -1,7 +1,3 @@
-/**
- * Computer to computer without a relay: the real App with its port open, found over real UDP, and the client's own
- * `DeviceSession` over real sockets. Tailscale is played by `fakeTailnet`.
- */
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { createServer } from "node:http";

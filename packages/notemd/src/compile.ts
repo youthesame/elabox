@@ -1,12 +1,3 @@
-/**
- * One-way compiler: lab-note Markdown → eLabFTW 6.x `content_type: 1` HTML that `Filter::body()`
- * keeps (`<s>`, `style="text-align:…"`, `<figure>`+`<figcaption>`, `<pre class="language-…">`, no
- * `<thead>`/`<tbody>`), with TeX left as `$…$` / `$$…$$` text for the server's MathJax 4.1.3.
- *
- * Local attachments become typed slots: the template carries `elabox-slot:<n>` where the URL goes and
- * `renderTemplate` substitutes `app/download.php?…` URLs once uploads/reuses are durably resolved.
- * Only allocated slots ever appear as raw `elabox-slot:<n>`; literal user text is neutralized.
- */
 import { slotToken, type Binding, type EntityType, type Slot } from "@elabox/protocol";
 import {
   createMarkdown,

@@ -1,7 +1,3 @@
-/**
- * `packages/relay-worker` on `workerd`: the capability gate in front of the Durable Object, the
- * 2-generation SPA cache, the 7 MiB asset cap, host authentication and the opaque WebSocket relay.
- */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";

@@ -1,12 +1,3 @@
-/**
- * Model Context Protocol server for AI agents: newline-delimited JSON-RPC 2.0 on stdin/stdout (stdout
- * carries protocol messages only). It speaks through an `RpcCaller` — the running owner's socket or an
- * in-process App — and exposes a deliberately narrow tool set:
- *
- *   AI edits stay local drafts. No tool approves or resolves a Publish, toggles a published Step, or adds a
- *   Step upstream, so no tool call can make elabox send POST / PATCH / DELETE to eLabFTW. Publishing is a
- *   human decision in the GUI or CLI (`elabox review` → `elabox publish --approve`).
- */
 import { posix, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { VISIBILITY, type EntityType, type NoteMeta } from "@elabox/protocol";

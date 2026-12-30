@@ -1,11 +1,3 @@
-/**
- * Chromium's network stack as the server's outbound pair: OS system proxy, PAC and integrated auth
- * (NTLM / Kerberos), resolved per destination URL by Chromium itself.
- *
- * HTTP goes through `net.request` rather than `net.fetch`: measured on Electron 45, `net.fetch` in the
- * main process answers a proxy's 407 directly and never asks for credentials, while `net.request` emits
- * `login`. Credentials given once land in the session's auth cache, so the prompt does not repeat.
- */
 import { net, type AuthInfo } from "electron";
 import type { Net } from "@elabox/server";
 

@@ -1,9 +1,3 @@
-/**
- * Lab-note Markdown ⇄ ProseMirror JSON, built for byte preservation rather than round-tripping:
- * every top-level node remembers the source block it came from (`orig`), and serialization emits the
- * original bytes for every node that still equals its loaded form. Only edited nodes are re-serialized.
- * Anything the rich schema cannot represent exactly becomes an opaque `rawBlock` holding its source.
- */
 import type { JSONContent } from "@tiptap/core";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import {

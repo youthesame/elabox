@@ -1,19 +1,3 @@
-/**
- * Local RPC transport: one Web Fetch handler (`Request → Response`) reached three ways:
- *  - in-process, by the Electron shell's `elabox://app/` protocol handler (`handleFetch`);
- *  - a `0600` Unix domain socket / Windows Named Pipe (desktop, CLI, MCP) — filesystem permissions are the auth;
- *  - optionally `127.0.0.1:<random>` for `npx` browser use — a one-time startup token is exchanged for an
- *    HttpOnly SameSite=Strict session cookie, and `Host`/`Origin` must name exactly this loopback origin.
- * Routes: `POST /rpc`, `GET /events` (SSE), `GET /asset?path=&max=` (a file in the notes folder or `research:`; 413
- * over `max` bytes),
- * `POST /upload?dir=&name=` (raw bytes into a workspace directory; collision-free, never overwrites),
- * `GET /review-asset/:reviewId/:slotId` (pinned Publish Review bytes),
- * `GET /remote-upload/:type/:id/:upload` (the pinned or cached copy, else a `?format=binary` proxy; the API key
- * stays server-side), SPA.
- *
- * Attachment routes never serve active documents (`text/html`, `text/javascript`, top-level `image/svg+xml`)
- * inline on the authenticated RPC origin, and always emit `X-Content-Type-Options: nosniff` + sandbox CSP.
- */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";

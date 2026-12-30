@@ -1,8 +1,3 @@
-/**
- * Browser side of the RPC. Locally: same-origin `POST /rpc` + `POST /upload` (session cookie) and the
- * `/events` SSE stream. On another device a `DeviceSession` is installed instead, and the same `rpc` /
- * `onServerEvent` calls travel over its WebSocket.
- */
 import {
   limiter,
   MAX_CHUNK,

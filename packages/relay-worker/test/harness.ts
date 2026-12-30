@@ -1,4 +1,3 @@
-/** The bundled relay Worker on Cloudflare's real `workerd` runtime (miniflare), with a host identity. */
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

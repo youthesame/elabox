@@ -1,8 +1,3 @@
-/**
- * TypeScript twin of `spec/lean/Elabox/Kernel.lean`. Every function mirrors the Lean definition of
- * the same name; `kernel.diff.test.ts` checks state + effects agree with `lake exe oracle` on random
- * crash/conflict traces. Keep the two in lockstep — change Lean first, then this file.
- */
 import type {
   Approval,
   Binding,

@@ -1,10 +1,3 @@
-/**
- * The sheet being written: a local `.md` file with its title and properties (frontmatter) on top, the rich
- * text, and its steps, attachments and comments below. The file on disk is the source of truth: the editor
- * only ever writes `front + serialize(doc)`, which equals the loaded bytes until the user changes something
- * (so viewing never dirties a note). Every edit goes to disk through the note's one save queue, 600 ms after
- * the last change; an edit another program makes to the open file is shown in place and can be taken back.
- */
 import { useEditor, useEditorState, EditorContent, type JSONContent } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Node as PMNode } from "@tiptap/pm/model";

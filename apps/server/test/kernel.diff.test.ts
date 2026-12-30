@@ -1,7 +1,3 @@
-/**
- * Differential test: the TypeScript kernel and `lake exe oracle` (Lean) must agree on the new state
- * AND the exact effect sequence after every event of randomized multi-step crash/conflict traces.
- */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import fc from "fast-check";
 import {

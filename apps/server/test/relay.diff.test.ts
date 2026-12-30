@@ -1,8 +1,3 @@
-/**
- * Differential test: the TypeScript relay/pairing machine (`relayStep`, shared by the Worker, the Durable
- * Object and the host server) and `lake exe oracle` must agree on the new state AND the exact effects
- * after every event of random gate / pairing / approval / revocation / manifest traces.
- */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import fc from "fast-check";
 import {

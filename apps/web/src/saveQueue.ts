@@ -1,8 +1,3 @@
-/**
- * The one save path of an open note. Body, raw text, title and properties all end up in `live()`; the
- * queue writes it with at most one `notes.save` in flight, chains every write off the sha256 the previous
- * one returned, and never writes text that equals what is already on disk. Pure (no React, no DOM).
- */
 import type { SaveResult } from "@elabox/protocol";
 
 export const AUTOSAVE_MS = 600;

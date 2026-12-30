@@ -1,10 +1,3 @@
-/**
- * `wrangler`-free deploy of the frozen relay Worker straight against the Cloudflare REST API
- * (docs/internals/remote-security.md), through the injected transport (campus proxy / PAC aware).
- *
- * The API token lives only in this call's arguments: it is never stored, logged or returned. A
- * Cloudflare error surfaces verbatim as `Cloudflare <code>: <message>` (e.g. `10063`, `8000030`).
- */
 import type { Transport } from "./transport.ts";
 
 export const CF_API = "https://api.cloudflare.com/client/v4";

@@ -1,4 +1,3 @@
-/** A real, scannable QR code as inline SVG (byte mode, error correction M, quiet zone of 4 modules). */
 import qrcode from "qrcode-generator";
 
 export function qrModules(text: string): boolean[][] {

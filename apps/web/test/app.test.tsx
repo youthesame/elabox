@@ -1,7 +1,3 @@
-/**
- * The app end to end in jsdom, against an in-memory RPC: what reaches `notes.save` (and when), the navigator,
- * the sheet with its second one beside it, and the sheets for files, publishing and settings.
- */
 import type { Editor } from "@tiptap/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

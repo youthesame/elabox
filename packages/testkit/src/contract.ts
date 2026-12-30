@@ -1,11 +1,3 @@
-/**
- * Shared eLabFTW 6.0.9 contract suite. The same tests run against the live pinned container
- * (`pnpm contract`, Apple `container` or docker compose) and against `FakeElabServer`, so every trap
- * the client guards against is proven to exist upstream and reproduced by the fake.
- *
- * Live runs compare `Filter::body()` output with `fixtures/filter-body.json` (upstream drift check);
- * `ELAB_RECORD=1` re-captures the golden fixtures instead.
- */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterAll, describe, expect, test } from "vitest";

@@ -1,11 +1,3 @@
-/**
- * Import DAG, enforced on source text:
- *   protocol ← notemd ← web          (browser side: isomorphic, no Node, no SQLite, no credentials)
- *   protocol ← notemd ← server       (only the server talks to eLabFTW and holds the API key)
- *   protocol ← server ← desktop      (thin Electron shell: Chromium net injected, never undici)
- *   protocol ← relay-worker          (Cloudflare Worker: workerd only — no apps, Node, undici or SQLite drivers)
- *   testkit is test-only; packages never import apps.
- */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, test } from "vitest";

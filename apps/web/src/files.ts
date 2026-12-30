@@ -1,4 +1,3 @@
-/** Paths as the UI sees them: kinds, references from a note, and the CSV preview reader. */
 import { CSV_RE, IMAGE_RE, baseName, structureFormat } from "@elabox/notemd";
 
 export {

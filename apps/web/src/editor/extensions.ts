@@ -1,11 +1,3 @@
-/**
- * The rich editor schema: StarterKit (minus Markdown-less marks), sub/sup, GFM tables, and the
- * lab-note nodes — KaTeX math, the canonical figure block and the opaque `rawBlock` that holds
- * source the schema cannot represent exactly. `orig` ties each top-level node to its source block.
- *
- * Anything outside the text (math and figure editing, the research folder, `@` candidates) goes through `EditorUi`, which the app implements with
- * in-app panels; headless callers get no-ops, so `extensions()` works without a UI.
- */
 import {
   Extension,
   InputRule,

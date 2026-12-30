@@ -1,4 +1,3 @@
-/** Minimal eLabFTW 6.x API v2 client over an injected transport. The API key never leaves this process. */
 import type { ElabEntity, ElabEvent, ElabUpload, EntityType } from "@elabox/protocol";
 import type { Transport } from "./transport.ts";
 

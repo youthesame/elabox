@@ -1,4 +1,3 @@
-/** A `tailscale` CLI that answers from memory, and what the machines of a small tailnet look like in it. */
 import { WebSocket } from "ws";
 import type { TailscalePeer, TailscaleRunner, TailscaleStatus } from "../src/tailscale.ts";
 

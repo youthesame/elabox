@@ -1,4 +1,3 @@
-/** What is asked of the host once for all who look, and whether something is near enough to be drawn. */
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

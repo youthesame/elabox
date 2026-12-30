@@ -1,7 +1,3 @@
-/**
- * The editor's floating UI: the selection bubble (the only place formatting buttons live — it exists
- * only while text is selected) and the link / math / figure editors that replace browser prompts.
- */
 import type { Editor } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
 import { useEffect, useRef, useState, type ReactNode } from "react";

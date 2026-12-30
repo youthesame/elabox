@@ -1,15 +1,3 @@
-/**
- * The notes folder (`.md` notes, their assets, `.elabox/`) and the optional research root that notes refer into
- * as `research:<relpath>`. Only the notes folder is ever scanned, watched recursively or written; the research
- * root is read one file or one folder at a time.
- *
- * Every path goes through `resolveIn`: no hidden segment and no way out of its root, neither as written nor
- * after following symlinks. Saves are a byte-hash compare-and-swap: the file is re-read and hashed immediately
- * before the atomic replace; a mismatch never overwrites (dirty buffers get both versions back for resolution).
- * Lock keys are derived synchronously and case-folded so concurrent calls serialize strictly in FIFO arrival
- * order across symlinks and case-insensitive APFS/NTFS aliases (`a.md` vs `A.md`), and mismatched case aliases
- * of existing paths are rejected so bindings in `state.sqlite` can never split by filename casing.
- */
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { lstat, mkdir, open, opendir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";

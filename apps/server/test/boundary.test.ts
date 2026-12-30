@@ -1,4 +1,3 @@
-/** Host-side boundary guards: relay device-table durability, SPA upload completeness, and entity GET identity. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";

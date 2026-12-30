@@ -1,9 +1,3 @@
-/**
- * The outbound network pair, injected once at startup (no runtime fallback). Headless/npx runs use
- * undici's `EnvHttpProxyAgent`, which resolves HTTP(S)_PROXY / NO_PROXY per destination URL (campus
- * eLabFTW on DIRECT next to a proxied relay); the Electron shell injects Chromium's `net.fetch` /
- * `net.WebSocket` (OS proxy, PAC, integrated auth) instead.
- */
 import { EnvHttpProxyAgent, fetch as undiciFetch, WebSocket as UndiciWebSocket } from "undici";
 
 export interface Outbound extends RequestInit {

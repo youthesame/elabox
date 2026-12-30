@@ -1,7 +1,3 @@
-/**
- * Local RPC between `apps/web` and `apps/server` (`POST /rpc` over a 0600 Unix socket or the
- * token-guarded 127.0.0.1 port) plus the `GET /events` server-sent stream.
- */
 import type { EntityType } from "./ids.ts";
 import type { ElabCatalogEntry, ElabComment, ElabEntity, ElabStep, ElabUpload } from "./elab.ts";
 import type { Phase, StepPhase } from "./kernel.ts";

@@ -1,15 +1,3 @@
-/**
- * Two SQLite files (Node's built-in `node:sqlite`, FTS5 included — no native addon):
- *  - `state.sqlite`: durable. Bindings keyed by (base_url, user@team scope, note_path) and
- *    (base_url, user@team scope, entity type, entity id), the kernel state (3-way base fingerprint,
- *    Outbox job + checkpoints, Steps sync), the last published source + slot hashes and server-returned
- *    snapshot, approvals with pinned attachment bytes, local steps; the relay identity + endpoint and the
- *    approved pairing devices (the host's own, whichever way they connect); the direct-connection settings, what
- *    single Tailscale devices may do, and unused invites; the last verified account per (base_url, sha256(API key)) for offline boot;
- *    offline pins (entity snapshots + metadata of the attachment files kept under `offline/`);
- *    the earlier texts of every note, under a key that follows it from draft to entry.
- *  - `index.sqlite`: disposable read cache + FTS5 search scoped by (base_url, user@team). Deleting it loses nothing.
- */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";

@@ -1,11 +1,3 @@
-/**
- * Top-level block segmentation with exact source line ranges, used by the rich editor to keep every
- * untouched block byte-identical. Multi-block raw HTML (`<details>` with blank lines inside, …) is
- * merged into one opaque block when its closing tag is found at top level; otherwise the document
- * cannot be isolated safely and `rawFallback` says why (the editor then opens raw Markdown).
- * Reference-link definitions (which markdown-it consumes without emitting tokens) are preserved as
- * independent opaque blocks so editing an adjacent block never drops them.
- */
 import type { Token } from "markdown-it";
 import { createMarkdown } from "./markdown.ts";
 

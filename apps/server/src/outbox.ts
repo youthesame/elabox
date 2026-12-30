@@ -1,9 +1,3 @@
-/**
- * Outbox runner: the only place kernel effects touch the network. Every `step` result is committed to
- * `state.sqlite` before its effects run (the in-flight op is checkpointed before the request leaves),
- * so a crash at any point restarts from a durable state; recovery feeds `interrupted`, and the kernel
- * decides (proved in Lean) that non-idempotent requests are never re-sent blindly.
- */
 import { readMeta, renderTemplate } from "@elabox/notemd";
 import type { Approval, Effect, ElabEntity, ElabStep, KEvent, Remote } from "@elabox/protocol";
 import { ElabClient, LostResponse } from "./elab.ts";

@@ -1,9 +1,3 @@
-/**
- * Server ↔ workerd ↔ remote app, end to end: the real App (against the fake eLabFTW) deploys through a mock
- * Cloudflare API whose script upload boots the bundled Worker in workerd (miniflare) with exactly the
- * bindings that were uploaded; the phone is the PWA's own `DeviceSession` (apps/web/src/remote.ts).
- * Every frame crossing the relay is recorded: none may carry note content in the clear.
- */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
