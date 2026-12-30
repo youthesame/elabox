@@ -22,6 +22,7 @@ export default defineConfig({
         test: {
           name: "desktop",
           environment: "node",
+          globalSetup: ["apps/desktop/test/ensureElectron.ts"],
           include: ["apps/desktop/test/**/*.test.ts"],
           testTimeout: 60_000,
         },
