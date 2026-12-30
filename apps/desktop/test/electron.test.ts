@@ -733,7 +733,7 @@ test("only what is near the window is drawn, wherever the sections scroll; what 
   await vi.waitFor(
     async () => {
       await run(
-        `document.querySelector(".peek-card") || document.querySelector(".ProseMirror a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`,
+        `!!document.querySelector(".peek-card") || document.querySelector(".ProseMirror a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`,
       );
       expect(await run(`document.querySelector(".peek-body")?.textContent.includes("Much.")`)).toBe(true);
     },
