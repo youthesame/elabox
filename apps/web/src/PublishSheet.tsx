@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
+  blockerText,
   hasSharedTargets,
   type AttachmentPlanRow,
   type Booking,
   type FieldDiff,
+  type PublishBlocker,
   type PublishReview,
   type PublishStatus,
   type RpcResult,
@@ -25,58 +27,53 @@ import { plural, tr, trError, useLocale, type Words } from "./i18n.ts";
 /** Paragraphs of a new entry shown before “ほか”. */
 const NEW_PREVIEW = 6;
 
+/** Blockers shown as a line of text; the sheet answers `remoteChanged` and `jobActive` with its own choices. */
+type ShownBlocker = Exclude<PublishBlocker, { kind: "remoteChanged" | "jobActive" }>;
+const isShown = (b: PublishBlocker): b is ShownBlocker => b.kind !== "remoteChanged" && b.kind !== "jobActive";
+
 /** The server's reasons not to publish, for a reader who has never seen the file format. */
-const REASONS: [RegExp, (...m: string[]) => string][] = [
-  [
-    /^frontmatter YAML is invalid: ([\s\S]*)$/,
-    (m) => tr(`ノート冒頭の設定を読めません: ${m}`, `Cannot read the properties at the top of the note: ${m}`),
-  ],
-  [/^unknown category "(.*)"$/, (m) => tr(`カテゴリ「${m}」は eLabFTW にありません`, `eLabFTW has no category “${m}”`)],
-  [/^unknown status "(.*)"$/, (m) => tr(`状態「${m}」は eLabFTW にありません`, `eLabFTW has no status “${m}”`)],
-  [/^missing attachment (.*)$/, (m) => tr(`${m} が見つかりません`, `${m} not found`)],
-  [
-    /^disconnected attachment (.*)$/,
-    (m) => tr(`${m} のあるドライブが接続されていません`, `The drive with ${m} is not connected`),
-  ],
-  [
-    /^too large attachment (.*)$/,
-    (m) => tr(`${m} は 100 MB を超えているため添付できません`, `${m} is over 100 MB and cannot be attached`),
-  ],
-  [
-    /^link "(.*)" must look like/,
-    (m) => tr(`リンク「${m}」は items/12 のように書いてください`, `Write the link “${m}” like items/12`),
-  ],
-  [
-    /^step "(.*)" no longer exists remotely$/,
-    (m) => tr(`手順「${m}」は eLabFTW で削除されています`, `The step “${m}” was deleted in eLabFTW`),
-  ],
-  [
-    /^step "(.*)" was edited remotely to "(.*)"$/,
-    (a, b) => tr(`手順「${a}」は eLabFTW で「${b}」に変わっています`, `The step “${a}” is now “${b}” in eLabFTW`),
-  ],
-  [
-    /^step "(.*)" has a deadline/,
-    (m) =>
-      tr(
-        `手順「${m}」には期限があるため、完了は eLabFTW で付けてください`,
-        `The step “${m}” has a deadline. Finish it in eLabFTW`,
-      ),
-  ],
-  [/^entity is locked/, () => tr("この記録は eLabFTW でロックされています", "This entry is locked in eLabFTW")],
-  [
-    /^permissions must/,
-    () => tr("permissions の書き方が正しくありません", "The permissions are not written correctly"),
-  ],
-];
-const reason = (b: string) => {
-  for (const [re, say] of REASONS) {
-    const m = re.exec(b);
-    if (m) return say(...m.slice(1));
+function reason(b: ShownBlocker): string {
+  switch (b.kind) {
+    case "invalidFrontmatter":
+      return tr(
+        `ノート冒頭の設定を読めません: ${b.detail}`,
+        `Cannot read the properties at the top of the note: ${b.detail}`,
+      );
+    case "unknownCategory":
+      return tr(`カテゴリ「${b.name}」は eLabFTW にありません`, `eLabFTW has no category “${b.name}”`);
+    case "unknownStatus":
+      return tr(`状態「${b.name}」は eLabFTW にありません`, `eLabFTW has no status “${b.name}”`);
+    case "missingAttachment":
+      return tr(`${b.path} が見つかりません`, `${b.path} not found`);
+    case "disconnectedAttachment":
+      return tr(`${b.path} のあるドライブが接続されていません`, `The drive with ${b.path} is not connected`);
+    case "tooLargeAttachment":
+      return tr(
+        `${b.path} は 100 MB を超えているため添付できません`,
+        `${b.path} is over 100 MB and cannot be attached`,
+      );
+    case "unallocatedSlot":
+      return blockerText(b);
+    case "invalidLink":
+      return tr(`リンク「${b.link}」は items/12 のように書いてください`, `Write the link “${b.link}” like items/12`);
+    case "stepMissing":
+      return tr(`手順「${b.body}」は eLabFTW で削除されています`, `The step “${b.body}” was deleted in eLabFTW`);
+    case "stepEdited":
+      return tr(
+        `手順「${b.body}」は eLabFTW で「${b.remoteBody}」に変わっています`,
+        `The step “${b.body}” is now “${b.remoteBody}” in eLabFTW`,
+      );
+    case "stepHasDeadline":
+      return tr(
+        `手順「${b.body}」には期限があるため、完了は eLabFTW で付けてください`,
+        `The step “${b.body}” has a deadline. Finish it in eLabFTW`,
+      );
+    case "locked":
+      return tr("この記録は eLabFTW でロックされています", "This entry is locked in eLabFTW");
+    case "invalidPermissions":
+      return tr("permissions の書き方が正しくありません", "The permissions are not written correctly");
   }
-  return b;
-};
-/** Blockers the sheet answers with its own choices instead of a line of text. */
-const HANDLED = /^(remote entry changed since last publish|a publish job is already)/;
+}
 
 const Text = ({ ops }: { ops: Op<string>[] }) =>
   ops.map(([k, t], i) => (k < 0 ? <del key={i}>{t}</del> : k > 0 ? <ins key={i}>{t}</ins> : t));
@@ -179,7 +176,7 @@ function ReviewBody({ review, title, api, rv }: { review: PublishReview; title: 
   const text = useMemo(() => textChanges(review.bodyHtml.remote, review.bodyHtml.local), [review]);
   const fields = existing ? fieldChanges(review.fields, "remote", "local") : [];
   const uploads = review.attachments.filter((a) => a.action === "upload");
-  const blockers = review.blockers.filter((b) => !HANDLED.test(b));
+  const blockers = review.blockers.filter(isShown);
   const customPerms = review.visibility?.custom === true;
   const v =
     review.visibility && review.visibility.read > 0
@@ -192,8 +189,8 @@ function ReviewBody({ review, title, api, rv }: { review: PublishReview; title: 
   const shown = existing ? text : text.slice(0, NEW_PREVIEW);
   return (
     <>
-      {blockers.map((b) => (
-        <p key={b} className="notice error">
+      {blockers.map((b, i) => (
+        <p key={i} className="notice error">
           {reason(b)}
         </p>
       ))}

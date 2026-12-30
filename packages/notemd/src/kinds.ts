@@ -1,3 +1,4 @@
+import type { FileKindId } from "@elabox/protocol";
 import { IMAGE_RE } from "./compile.ts";
 
 export const OFFICE_RE = /\.(docx|xlsx|pptx)$/i;
@@ -38,32 +39,32 @@ export function structureFormat(name: string): StructureFormat | null {
   return !other && /(^|[/:])(POSCAR|CONTCAR|XDATCAR)([._-][^/]*)?$/i.test(name) ? "vasp" : null;
 }
 
-const KINDS: Record<string, string> = {
-  cif: "結晶構造",
-  vasp: "結晶構造",
-  lammps: "MD トラジェクトリ",
-  cube: "軌道・電子密度",
-  docx: "Word 文書",
-  xlsx: "Excel ブック",
-  pptx: "PowerPoint",
-  pdf: "PDF",
+const KINDS: Record<string, FileKindId> = {
+  cif: "crystal",
+  vasp: "crystal",
+  lammps: "trajectory",
+  cube: "orbital",
+  docx: "docx",
+  xlsx: "xlsx",
+  pptx: "pptx",
+  pdf: "pdf",
 };
-/** What kind of file its name says it is, in words. */
-export function kindOf(name: string): string {
+/** What kind of file its name says it is. */
+export function kindOf(name: string): FileKindId {
   const format = structureFormat(name);
-  if (/xdatcar/i.test(name) && format) return KINDS.lammps!;
+  if (/xdatcar/i.test(name) && format) return "trajectory";
   return (
     KINDS[format ?? /\.(\w+)$/.exec(name)?.[1]!.toLowerCase() ?? ""] ??
     (format
-      ? "分子構造"
+      ? "molecule"
       : IMAGE_RE.test(name)
-        ? "画像"
+        ? "image"
         : LOG_RE.test(name)
-          ? "ログ"
+          ? "log"
           : CSV_RE.test(name)
-            ? "表"
+            ? "table"
             : TEXT_RE.test(name)
-              ? "テキスト"
-              : "ファイル")
+              ? "text"
+              : "file")
   );
 }

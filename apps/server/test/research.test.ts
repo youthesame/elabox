@@ -126,7 +126,7 @@ describe("files under the research root", () => {
     expect(Buffer.from(head.base64, "base64")).toHaveLength(65536);
     expect(head.size).toBe(5 * 1024 ** 3);
     const review = await app.call("publish.review", { path: "a.md" });
-    expect(review.blockers).toEqual(["too large attachment research:p/huge.csv"]);
+    expect(review.blockers).toEqual([{ kind: "tooLargeAttachment", path: "research:p/huge.csv" }]);
     expect(blobs()).toBe(0);
   });
 
@@ -242,13 +242,13 @@ describe("research figures in published notes", () => {
     expect(await folders()).toEqual(all);
     expect(await status("two.md")).toBe("published"); // not "modified": nobody edited anything
     expect((await app.call("publish.review", { path: "two.md" })).blockers).toEqual([
-      "disconnected attachment research:p/fig.svg",
-      "disconnected attachment research:q/fig.svg",
+      { kind: "disconnectedAttachment", path: "research:p/fig.svg" },
+      { kind: "disconnectedAttachment", path: "research:q/fig.svg" },
     ]);
     renameSync(`${lab}-gone`, lab);
     rmSync(join(lab, "q/fig.svg"));
     expect((await app.call("publish.review", { path: "two.md" })).blockers).toEqual([
-      "missing attachment research:q/fig.svg",
+      { kind: "missingAttachment", path: "research:q/fig.svg" },
     ]);
   });
 });

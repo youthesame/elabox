@@ -231,6 +231,58 @@ export interface AttachmentPlanRow {
   uploadId: number | null;
 }
 
+export type PublishBlocker =
+  | { kind: "invalidFrontmatter"; detail: string }
+  | { kind: "unknownCategory"; name: string }
+  | { kind: "unknownStatus"; name: string }
+  | { kind: "disconnectedAttachment"; path: string }
+  | { kind: "tooLargeAttachment"; path: string }
+  | { kind: "missingAttachment"; path: string }
+  | { kind: "unallocatedSlot"; token: string }
+  | { kind: "invalidLink"; link: string }
+  | { kind: "stepMissing"; body: string }
+  | { kind: "stepEdited"; body: string; remoteBody: string }
+  | { kind: "stepHasDeadline"; body: string }
+  | { kind: "locked" }
+  | { kind: "jobActive"; phase: Phase }
+  | { kind: "remoteChanged" }
+  | { kind: "invalidPermissions" };
+
+export function blockerText(b: PublishBlocker): string {
+  switch (b.kind) {
+    case "invalidFrontmatter":
+      return `frontmatter YAML is invalid: ${b.detail}`;
+    case "unknownCategory":
+      return `unknown category "${b.name}"`;
+    case "unknownStatus":
+      return `unknown status "${b.name}"`;
+    case "disconnectedAttachment":
+      return `disconnected attachment ${b.path}`;
+    case "tooLargeAttachment":
+      return `too large attachment ${b.path}`;
+    case "missingAttachment":
+      return `missing attachment ${b.path}`;
+    case "unallocatedSlot":
+      return `template has unallocated ${b.token}`;
+    case "invalidLink":
+      return `link "${b.link}" must look like items/12 or experiments/3`;
+    case "stepMissing":
+      return `step "${b.body}" no longer exists remotely`;
+    case "stepEdited":
+      return `step "${b.body}" was edited remotely to "${b.remoteBody}"`;
+    case "stepHasDeadline":
+      return `step "${b.body}" has a deadline that its finish toggle would clear — change it in eLabFTW`;
+    case "locked":
+      return "entity is locked (locked: 1) — eLabFTW would accept the write, elabox refuses it";
+    case "jobActive":
+      return `a publish job is already ${b.phase}`;
+    case "remoteChanged":
+      return "remote entry changed since last publish — inspect differences and adopt remote as base before publishing";
+    case "invalidPermissions":
+      return "permissions must declare both canread and canwrite as { base: 10|20|30|40|50, teams?: [id], users?: [id], teamgroups?: [id] }";
+  }
+}
+
 export interface PublishReview {
   /** Content address of everything Approve would commit: unchanged inputs review to the same id in any process. */
   reviewId: string;
@@ -246,7 +298,7 @@ export interface PublishReview {
   steps: { body: string; finished: boolean }[];
   tagsToAdd: string[];
   linksToAdd: string[];
-  blockers: string[];
+  blockers: PublishBlocker[];
   /** The entry was edited in eLabFTW since this note last matched it: pull that version, or adopt it as the base. */
   remoteChanged: boolean;
   /** Base levels the entry will have; `null` leaves a new entry at the team defaults. */
@@ -404,18 +456,45 @@ export interface OfficeSheet {
 export type OfficeView =
   | { kind: "xlsx"; sheets: OfficeSheet[] }
   /** `ratio`: height over width of the first page; `version`: content hash to keep pages of one revision together. */
-  | { kind: "pages"; unit: "スライド" | "ページ"; count: number; ratio: number; version: string }
+  | { kind: "pages"; unit: "slide" | "page"; count: number; ratio: number; version: string }
   | { kind: "page"; type: "image/png"; base64: string; width: number; height: number };
+
+export type FileKindId =
+  | "crystal"
+  | "molecule"
+  | "trajectory"
+  | "orbital"
+  | "docx"
+  | "xlsx"
+  | "pptx"
+  | "pdf"
+  | "image"
+  | "log"
+  | "table"
+  | "text"
+  | "file";
+
+export type PeekFact =
+  | { kind: "formula"; value: string }
+  | { kind: "atoms"; count: number; asymmetric?: boolean }
+  | { kind: "molecules"; count: number }
+  | { kind: "frames"; count: number }
+  | { kind: "cellLengths"; a: string; b: string; c: string }
+  | { kind: "cellAngles"; alpha: string; beta: string; gamma: string }
+  | { kind: "spaceGroup"; value: string }
+  | { kind: "grid"; size: [number, number, number] }
+  | { kind: "orbitals"; count: number }
+  | { kind: "sheetRows"; sheet: string; rows: number }
+  | { kind: "slides"; count: number };
 
 /** A glance at a file, from what is on the host: nothing is fetched from eLabFTW for it. */
 export interface FilePeek {
   name: string;
   size: number;
-  /** What kind of file it is, in words. */
-  kind: string;
+  kind: FileKindId;
   /** Its bytes are on the host; if not, no more than this is known. */
   here: boolean;
-  facts: [string, string][];
+  facts: PeekFact[];
   /** Lines of the file itself: the last ones of a log, else the first. */
   excerpt: string;
 }

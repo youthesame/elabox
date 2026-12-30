@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { SaxesParser } from "saxes";
-import type { OfficeSheet, OfficeView } from "@elabox/protocol";
+import type { OfficeSheet, OfficeView, PeekFact } from "@elabox/protocol";
 import type { OfficePages, PagedExt } from "./officePages.ts";
 import { sha256 } from "./util.ts";
 import { openZip, type Zip } from "./zip.ts";
@@ -309,21 +309,24 @@ export async function office(
 
 const GIST_LINES = 4;
 /** A few words about an Office file, reading no more of it than they take. */
-export function officeGist(name: string, file: Buffer): { facts: [string, string][]; lines: string[] } {
+export function officeGist(name: string, file: Buffer): { facts: PeekFact[]; lines: string[] } {
   const { ext, zip } = open(name, file);
   if (ext === ".xlsx") {
     const rows = (part: string) => {
       const xml = zip.xml(part);
       const used = /<(?:\w+:)?dimension\b[^>]*\bref="[^"]*?(\d+)"/.exec(xml)?.[1];
-      return used ?? String(xml.split(/<(?:\w+:)?row[\s>]/).length - 1);
+      return used !== undefined ? Number(used) : xml.split(/<(?:\w+:)?row[\s>]/).length - 1;
     };
     const { sheets } = workbook(zip);
-    return { facts: sheets.slice(0, 6).map((s) => [s.name, `${rows(s.part)} 行`]), lines: [] };
+    return {
+      facts: sheets.slice(0, 6).map((s) => ({ kind: "sheetRows", sheet: s.name, rows: rows(s.part) })),
+      lines: [],
+    };
   }
   if (ext === ".pptx") {
     const parts = slideParts(zip);
     const title = parts[0] ? slideTitle(zip, parts[0]) : "";
-    return { facts: [["スライド", `${parts.length} 枚`]], lines: title ? [title] : [] };
+    return { facts: [{ kind: "slides", count: parts.length }], lines: title ? [title] : [] };
   }
   const lines: string[] = [];
   let line = "";

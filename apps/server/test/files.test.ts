@@ -32,8 +32,8 @@ const dead = (pid: number) => vi.waitFor(() => expect(alive(pid)).toBe(false), {
 
 describe("Office files", () => {
   test.each([
-    ["発表.pptx", (text?: string) => pptxOf(text), "スライド", 2, 9 / 16, 1600],
-    ["手順.docx", (text = "") => docxOf(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`), "ページ", 1, 11 / 8.5, 1632],
+    ["発表.pptx", (text?: string) => pptxOf(text), "slide", 2, 9 / 16, 1600],
+    ["手順.docx", (text = "") => docxOf(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`), "page", 1, 11 / 8.5, 1632],
   ] as const)("%s: how many pages, and each as a sharp picture", async (name, make, unit, count, ratio, width) => {
     const file = make("日本語");
     const all = await office(name, file);
@@ -212,23 +212,23 @@ describe("a glance at a file", () => {
   test("molecules and crystals: formula, atoms, frames, cell", async () => {
     const frame = (e: number) => `5\nenergy=${e}\nC 0 0 0\nH 1 0 0\nH 0 1 0\nBr 0 0 1\nH 1 1 0\n`;
     expect(await peek("opt.xyz", frame(-1) + frame(-2))).toMatchObject({
-      kind: "分子構造",
+      kind: "molecule",
       facts: [
-        ["組成式", "C H3 Br"],
-        ["原子数", "5 原子"],
-        ["フレーム", "2"],
+        { kind: "formula", value: "C H3 Br" },
+        { kind: "atoms", count: 5 },
+        { kind: "frames", count: 2 },
       ],
       excerpt: "energy=-2",
     });
     const cif = `data_x\n_cell_length_a 5.64(1)\n_cell_length_b 5.64(1)\n_cell_length_c 5.64(1)\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_space_group_name_H-M 'F m -3 m'\n_chemical_formula_sum 'Cl Na'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\nNa1 Na+ 0\nCl1 Cl- 0.5\n`;
     expect(await peek("NaCl.cif", cif)).toMatchObject({
-      kind: "結晶構造",
+      kind: "crystal",
       facts: [
-        ["組成式", "Cl Na"],
-        ["非対称単位", "2 原子"],
-        ["a, b, c", "5.64, 5.64, 5.64 Å"],
-        ["α, β, γ", "90, 90, 90°"],
-        ["空間群", "F m -3 m"],
+        { kind: "formula", value: "Cl Na" },
+        { kind: "atoms", count: 2, asymmetric: true },
+        { kind: "cellLengths", a: "5.64", b: "5.64", c: "5.64" },
+        { kind: "cellAngles", alpha: "90", beta: "90", gamma: "90" },
+        { kind: "spaceGroup", value: "F m -3 m" },
       ],
     });
     expect((await peek("empty.xyz", "0\n\n")).facts).toEqual([]);
@@ -237,7 +237,7 @@ describe("a glance at a file", () => {
     const columns = ["type_symbol", "fract_x", "fract_y", "fract_z", "disorder_assembly", "disorder_group"];
     const t0 = performance.now();
     const crowd = `data_x\n_cell_length_a 10\n_cell_length_b 10\n_cell_length_c 10\nloop_\n${columns.map((c) => `_atom_site_${c}\n`).join("")}${dense}\n`;
-    expect((await peek("crowd.cif", crowd)).facts).toContainEqual(["非対称単位", "20000 原子"]);
+    expect((await peek("crowd.cif", crowd)).facts).toContainEqual({ kind: "atoms", count: 20000, asymmetric: true });
     expect(performance.now() - t0).toBeLessThan(1000);
     expect(await peek("bad.cube", "x\n\n1 0 0 0\n")).toMatchObject({ facts: [], excerpt: "" });
   });
@@ -246,45 +246,45 @@ describe("a glance at a file", () => {
     const head = "slab\n1\n3 0 0\n0 4 0\n0 0 5\nTi O\n1 2\n";
     const at = "0 0 0\n.5 .5 .5\n.2 .2 .2\n";
     const cell = [
-      ["a, b, c", "3, 4, 5 Å"],
-      ["α, β, γ", "90, 90, 90°"],
+      { kind: "cellLengths", a: "3", b: "4", c: "5" },
+      { kind: "cellAngles", alpha: "90", beta: "90", gamma: "90" },
     ];
     const atoms = [
-      ["組成式", "O2 Ti"],
-      ["原子数", "3 原子"],
+      { kind: "formula", value: "O2 Ti" },
+      { kind: "atoms", count: 3 },
     ];
     for (const name of ["POSCAR", "CONTCAR", "a.vasp", "a.poscar"])
       expect(await peek(name, `${head}Direct\n${at}`), name).toEqual({
         name,
         size: 65,
-        kind: "結晶構造",
+        kind: "crystal",
         here: true,
         facts: [...atoms, ...cell],
         excerpt: "slab",
       });
     const steps = [1, 2, 3].map((n) => `Direct configuration= ${n}\n${at}`).join("");
     expect(await peek("XDATCAR", head + steps)).toMatchObject({
-      kind: "MD トラジェクトリ",
-      facts: expect.arrayContaining([...atoms, ...cell, ["フレーム", "3"]]),
+      kind: "trajectory",
+      facts: expect.arrayContaining([...atoms, ...cell, { kind: "frames", count: 3 }]),
     });
     // types without a name are counted, not made into elements
     const dump =
       "ITEM: TIMESTEP\n5\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 3\n0 4\n0 5\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
     const lammps = await peek("a.lammpstrj", dump + dump);
     expect(lammps).toMatchObject({
-      kind: "MD トラジェクトリ",
-      facts: expect.arrayContaining([...cell, ["フレーム", "2"]]),
+      kind: "trajectory",
+      facts: expect.arrayContaining([...cell, { kind: "frames", count: 2 }]),
     });
-    expect(lammps.facts).toContainEqual(["原子数", "1 原子"]);
-    expect(Object.fromEntries(lammps.facts)).not.toHaveProperty("組成式");
+    expect(lammps.facts).toContainEqual({ kind: "atoms", count: 1 });
+    expect(lammps.facts.some((f) => f.kind === "formula")).toBe(false);
     for (const [name, text] of [
       ["a.gro", "t\n    1\n    1SOL     OW    1   0.100   0.100   0.100\n   0.30000   0.40000   0.50000\n"],
       ["a.extxyz", '1\nLattice="3 0 0 0 4 0 0 0 5" Properties=species:S:1:pos:R:3\nO 0 0 0\n'],
       ["a.arc", "!BIOSYM archive 3\nPBC=ON\nt\n!DATE\nPBC 3 4 5 90 90 90 (P1)\nO1 1 1 1 CORE 1 o O 0\nend\nend\n"],
     ] as const)
       expect(await peek(name, text), name).toMatchObject({
-        kind: "分子構造",
-        facts: expect.arrayContaining([["組成式", "O"], ["原子数", "1 原子"], ...cell]),
+        kind: "molecule",
+        facts: expect.arrayContaining([{ kind: "formula", value: "O" }, { kind: "atoms", count: 1 }, ...cell]),
       });
   });
 
@@ -298,12 +298,12 @@ describe("a glance at a file", () => {
     });
     expect(read).toEqual([[0, 1024 * 1024]]);
     expect(peeked).toMatchObject({
-      kind: "軌道・電子密度",
+      kind: "orbital",
       facts: [
-        ["組成式", "O"],
-        ["原子数", "1 原子"],
-        ["グリッド", "40 × 50 × 60"],
-        ["軌道", "2 個"],
+        { kind: "formula", value: "O" },
+        { kind: "atoms", count: 1 },
+        { kind: "grid", size: [40, 50, 60] },
+        { kind: "orbitals", count: 2 },
       ],
       excerpt: "HOMO",
     });
@@ -317,15 +317,18 @@ describe("a glance at a file", () => {
     expect((await peek("d.csv", "x,y\n1,2\n")).excerpt).toBe("x,y\n1,2");
     expect((await peek("d.csv", Buffer.from("89b793780a", "hex"))).excerpt).toBe("温度");
     expect((await peek("d.dat", Buffer.from([1, 0, 2]))).excerpt).toBe("");
-    expect(await peek("a.pdf", "%PDF")).toMatchObject({ kind: "PDF", facts: [], excerpt: "" });
+    expect(await peek("a.pdf", "%PDF")).toMatchObject({ kind: "pdf", facts: [], excerpt: "" });
   });
 
   test("Office files by their sheets, slides and first words", async () => {
     expect((await peek("a.xlsx", xlsxOf())).facts).toEqual([
-      ["測定", "4 行"],
-      ["二枚目", "1 行"],
+      { kind: "sheetRows", sheet: "測定", rows: 4 },
+      { kind: "sheetRows", sheet: "二枚目", rows: 1 },
     ]);
-    expect(await peek("a.pptx", pptxOf())).toMatchObject({ facts: [["スライド", "2 枚"]], excerpt: "はじめの題" });
+    expect(await peek("a.pptx", pptxOf())).toMatchObject({
+      facts: [{ kind: "slides", count: 2 }],
+      excerpt: "はじめの題",
+    });
     expect((await peek("a.docx", docxOf())).excerpt).toBe("合成手順\nここは太字\n温度\n298 K");
   });
 });
@@ -368,7 +371,7 @@ describe("files of an entry", () => {
     expect(await peek(app, id, ids[0]!)).toEqual({
       name: "job.log",
       size: 6,
-      kind: "ログ",
+      kind: "log",
       here: false,
       facts: [],
       excerpt: "",
@@ -382,7 +385,7 @@ describe("files of an entry", () => {
     await app.call("asset.get", { entityType: "experiments", id, uploadId: ids[0]! });
     fake.requests.length = 0;
     expect((await peek(app, id, ids[0]!)).excerpt).toBe("a\nend");
-    expect((await peek(app, id, ids[1]!)).facts[0]).toEqual(["測定", "4 行"]);
+    expect((await peek(app, id, ids[1]!)).facts[0]).toEqual({ kind: "sheetRows", sheet: "測定", rows: 4 });
     expect(fake.requests).toEqual([]);
   });
 
@@ -495,8 +498,8 @@ describe("files of an entry", () => {
       `data_nacl\n_cell_length_a 5.64\n_cell_length_b 5.64\n_cell_length_c 5.64\nloop_\n_atom_site_type_symbol\n_atom_site_fract_x\nNa 0.0\n\n# comment\nCl 0.5\n`,
     );
     const cifPeek = await peekFile("nacl.cif", cifBuf.length, async (o, l) => cifBuf.subarray(o, o + l));
-    expect(cifPeek.facts).toContainEqual(["組成式", "Cl Na"]);
-    expect(cifPeek.facts).toContainEqual(["非対称単位", "2 原子"]);
+    expect(cifPeek.facts).toContainEqual({ kind: "formula", value: "Cl Na" });
+    expect(cifPeek.facts).toContainEqual({ kind: "atoms", count: 2, asymmetric: true });
 
     // Long single-line UTF-8 log (>8 KiB without newline) aligns to UTF-8 boundary without Shift_JIS mojibake
     const longLog = Buffer.from("あ".repeat(4000));

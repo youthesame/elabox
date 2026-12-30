@@ -249,7 +249,9 @@ describe("visibility, date and attachments from the frontmatter", () => {
 
   test("a mistyped level blocks the review", async () => {
     const { app } = await start({ "n.md": "---\nread: everyone\n---\n\nx\n" });
-    expect((await app.call("publish.review", { path: "n.md" })).blockers.join()).toMatch(/read must be owner/);
+    expect((await app.call("publish.review", { path: "n.md" })).blockers).toEqual([
+      { kind: "invalidFrontmatter", detail: expect.stringMatching(/read must be owner/) },
+    ]);
   });
 });
 

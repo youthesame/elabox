@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { VISIBILITY, type EntityType, type NoteMeta } from "@elabox/protocol";
+import { VISIBILITY, blockerText, type EntityType, type NoteMeta } from "@elabox/protocol";
 import pkg from "../package.json" with { type: "json" };
 import type { RpcCaller } from "./client.ts";
 import { refFile } from "./ref.ts";
@@ -254,7 +254,7 @@ export const TOOLS: Tool[] = [
     ["path"],
     async (a, call) => {
       const { reviewId: _id, bodyHtml: _html, ...dryRun } = await call("publish.review", { path: a.path });
-      return dryRun;
+      return { ...dryRun, blockers: dryRun.blockers.map(blockerText) };
     },
   ),
   tool(
@@ -265,7 +265,7 @@ export const TOOLS: Tool[] = [
     async (a, call) => {
       const { review, openedInGui } = await call("ui.openReview", { path: a.path });
       const { reviewId: _id, bodyHtml: _html, ...dryRun } = review;
-      return { ...dryRun, openedInGui };
+      return { ...dryRun, blockers: dryRun.blockers.map(blockerText), openedInGui };
     },
   ),
 ];

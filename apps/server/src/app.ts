@@ -25,6 +25,7 @@ import {
 } from "@elabox/notemd";
 import {
   allowedRemotely,
+  blockerText,
   extraFields,
   fingerprint as keyFingerprint,
   hasSharedTargets,
@@ -68,6 +69,7 @@ import {
   type OpenedNote,
   type Perms,
   type PinResult,
+  type PublishBlocker,
   type PublishFields,
   type PublishReview,
   type PublishStatus,
@@ -168,7 +170,7 @@ interface PendingReview {
   approval: Omit<Approval, "approvalId">;
   blobs: Map<string, Uint8Array>;
   source: string;
-  blockers: string[];
+  blockers: PublishBlocker[];
   /** What the reviewer saw, re-checked at Approve: the note file and its draft Steps. */
   path: string;
   sourceSha256: string;
@@ -1416,7 +1418,7 @@ export async function createApp(cfg: AppConfig) {
   async function approve(reviewId: string, approvalId: string): Promise<PublishStatus> {
     const r = reviews.get(reviewId);
     if (!r) throw new Error("review expired — open the review again");
-    if (r.blockers.length) throw new Error(`cannot publish: ${r.blockers.join("; ")}`);
+    if (r.blockers.length) throw new Error(`cannot publish: ${r.blockers.map(blockerText).join("; ")}`);
     await ensureVerified();
     reviews.delete(reviewId);
     // Binding queue first, note save lock second (matching `notes.pull`), with Step snapshot checked inside the approval transaction.
@@ -2086,17 +2088,17 @@ export async function createApp(cfg: AppConfig) {
       const compiled = compiledOf(path, text);
       const remote = await live(b);
       const cat = await catalog(b.entityType);
-      const blockers: string[] = [];
-      if (metaErr !== null) blockers.push(`frontmatter YAML is invalid: ${metaErr}`);
-      const pick = (list: ElabCatalogEntry[], name: string | undefined, what: string) => {
+      const blockers: PublishBlocker[] = [];
+      if (metaErr !== null) blockers.push({ kind: "invalidFrontmatter", detail: metaErr });
+      const pick = (list: ElabCatalogEntry[], name: string | undefined, kind: "unknownCategory" | "unknownStatus") => {
         if (name === undefined) return undefined;
         const hit = list.find((c) => c.title === name);
-        if (!hit) blockers.push(`unknown ${what} "${name}"`);
+        if (!hit) blockers.push({ kind, name });
         return hit?.id;
       };
       const title = titleOf(path, text, meta);
-      const category = pick(cat.categories, meta.category, "category");
-      const statusId = pick(cat.statuses, meta.status, "status");
+      const category = pick(cat.categories, meta.category, "unknownCategory");
+      const statusId = pick(cat.statuses, meta.status, "unknownStatus");
       const fields: PublishFields = { title, category: category ?? null, status: statusId ?? null };
       const blobs = new Map<string, Uint8Array>();
       const slotAssets = new Map<number, PinnedReviewAsset>();
@@ -2105,9 +2107,9 @@ export async function createApp(cfg: AppConfig) {
       for (const s of compiled.slots) {
         const bytes = await ws.readBytes(s.relPath).catch((e: Error) => e);
         if (bytes instanceof Error) {
-          if (bytes instanceof Disconnected) blockers.push(`disconnected attachment ${s.relPath}`);
-          else if (bytes instanceof TooLarge) blockers.push(`too large attachment ${s.relPath}`);
-          else blockers.push(`missing attachment ${s.relPath}`);
+          if (bytes instanceof Disconnected) blockers.push({ kind: "disconnectedAttachment", path: s.relPath });
+          else if (bytes instanceof TooLarge) blockers.push({ kind: "tooLargeAttachment", path: s.relPath });
+          else blockers.push({ kind: "missingAttachment", path: s.relPath });
           attachments.push({ ...s, sha256: "", action: "missing", uploadId: null });
           continue;
         }
@@ -2119,11 +2121,10 @@ export async function createApp(cfg: AppConfig) {
         attachments.push({ ...s, sha256: h, action: reuse ? "reuse" : "upload", uploadId: reuse?.id ?? null });
       }
       for (const [tok, n] of compiled.template.matchAll(/elabox-slot:(\d+)/g))
-        if (!compiled.slots.some((s) => s.slotId === Number(n))) blockers.push(`template has unallocated ${tok}`);
+        if (!compiled.slots.some((s) => s.slotId === Number(n))) blockers.push({ kind: "unallocatedSlot", token: tok });
       const remoteTags = remote ? entityTags(remote) : [];
       const remoteLinks = remote ? entityLinks(remote) : [];
-      for (const l of meta.links ?? [])
-        if (!LINK_RE.test(l)) blockers.push(`link "${l}" must look like items/12 or experiments/3`);
+      for (const l of meta.links ?? []) if (!LINK_RE.test(l)) blockers.push({ kind: "invalidLink", link: l });
       const tagsToAdd = (meta.tags ?? []).filter((t) => !remoteTags.includes(t));
       const links = [...new Set([...(meta.links ?? []), ...compiled.refs])].filter(
         (l) => l !== `${b.entityType}/${b.entityId}`,
@@ -2143,31 +2144,22 @@ export async function createApp(cfg: AppConfig) {
       const liveSteps = remote?.steps ?? [];
       for (const g of stepGoals) {
         const st = liveSteps.find((x) => x.id === g.stepId);
-        if (!st) blockers.push(`step "${g.body}" no longer exists remotely`);
-        else if (st.body !== g.body) blockers.push(`step "${g.body}" was edited remotely to "${st.body}"`);
+        if (!st) blockers.push({ kind: "stepMissing", body: g.body });
+        else if (st.body !== g.body) blockers.push({ kind: "stepEdited", body: g.body, remoteBody: st.body });
         // the job would halt at this goal after its earlier writes: refuse before any effect instead
         else if ((st.finished === 1) !== g.finished && st.deadline !== null && st.deadline !== "")
-          blockers.push(`step "${g.body}" has a deadline that its finish toggle would clear — change it in eLabFTW`);
+          blockers.push({ kind: "stepHasDeadline", body: g.body });
       }
-      if (remote?.locked === 1)
-        blockers.push("entity is locked (locked: 1) — eLabFTW would accept the write, elabox refuses it");
-      if (b.kernel.job) blockers.push(`a publish job is already ${b.kernel.job.phase}`);
+      if (remote?.locked === 1) blockers.push({ kind: "locked" });
+      if (b.kernel.job) blockers.push({ kind: "jobActive", phase: b.kernel.job.phase });
       const base = b.baseRemote;
       const remoteFp = remote ? fingerprint(remote) : null;
       const remoteChanged = !!(b.entityId !== null && (base === null || (remoteFp !== null && base.fp !== remoteFp)));
-      if (remoteChanged) {
-        blockers.push(
-          "remote entry changed since last publish — inspect differences and adopt remote as base before publishing",
-        );
-      }
+      if (remoteChanged) blockers.push({ kind: "remoteChanged" });
       // a present `permissions` key (even `null` or empty) must parse: only an absent one means team defaults
       const declared = Object.hasOwn(rawMeta, "permissions");
       const perms = declared ? parsePerms(rawMeta.permissions) : visibilityPerms(meta, remote);
-      if (declared && !perms) {
-        blockers.push(
-          "permissions must declare both canread and canwrite as { base: 10|20|30|40|50, teams?: [id], users?: [id], teamgroups?: [id] }",
-        );
-      }
+      if (declared && !perms) blockers.push({ kind: "invalidPermissions" });
       const conflictish = (l: string | null, bs: string | null, r: string | null) =>
         remote !== null && base !== null && r !== bs && l !== bs && l !== r;
       const row = (field: string, l: string | null, bs: string | null, r: string | null): FieldDiff => ({

@@ -86,7 +86,7 @@ function Page({ of, name, rev, view: { unit, ratio, version }, large, n }: Paged
       live = false;
     };
   }, [near, rev, shown.rev, version]);
-  const slide = unit === "スライド";
+  const slide = unit === "slide";
   const label = tr(slide ? `スライド ${n}` : `${n} ページ`, `${trUnit(unit)} ${n}`);
   const fresh = shown.rev === rev;
   const src = fresh ? shown.src : null;
