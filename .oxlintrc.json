@@ -2,5 +2,5 @@
   "options": { "typeAware": true },
   "categories": { "correctness": "error" },
   "rules": { "typescript/no-misused-promises": "error" },
-  "ignorePatterns": ["packages/protocol/src/openapi.ts", "**/dist/**", "spec/lean/.lake/**"]
+  "ignorePatterns": ["**/dist/**", "spec/lean/.lake/**"]
 }

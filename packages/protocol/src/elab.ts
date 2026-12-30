@@ -1,3 +1,5 @@
+export type EntityType = "experiments" | "items";
+
 export interface ElabUpload {
   id: number;
   real_name: string;
@@ -150,12 +152,6 @@ export function extraFields(metadata: string | null | undefined): [label: string
     });
 }
 
-export interface ElabUser {
-  userid: number;
-  team: number;
-  fullname: string;
-  email: string;
-}
 export interface ElabCatalogEntry {
   id: number;
   title: string;

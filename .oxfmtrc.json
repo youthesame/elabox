@@ -1,11 +1,5 @@
 {
   "printWidth": 120,
   "sortPackageJson": false,
-  "ignorePatterns": [
-    "packages/protocol/src/openapi.ts",
-    "packages/testkit/fixtures/**",
-    "spec/lean/lake-manifest.json",
-    "spec/lean/.lake/**",
-    "**/dist/**"
-  ]
+  "ignorePatterns": ["packages/testkit/fixtures/**", "spec/lean/lake-manifest.json", "spec/lean/.lake/**", "**/dist/**"]
 }

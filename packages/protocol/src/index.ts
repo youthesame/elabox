@@ -1,4 +1,3 @@
-export * from "./ids.ts";
 export * from "./kernel.ts";
 export * from "./elab.ts";
 export * from "./rpc.ts";

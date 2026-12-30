@@ -312,10 +312,6 @@ export class Workspace {
     });
   }
 
-  async remove(rel: string): Promise<void> {
-    await this.serialize(rel, (p) => rm(p, { force: true }));
-  }
-
   /** Remove `rel` only if its current on-disk bytes still hash to `expectedSha256`. */
   async removeIfHash(rel: string, expectedSha256: string): Promise<void> {
     await this.serialize(rel, async (p) => {

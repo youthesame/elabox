@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS approval (
   binding_id INTEGER NOT NULL REFERENCES binding(id),
   json TEXT NOT NULL,
   source TEXT NOT NULL,
+  key TEXT NOT NULL UNIQUE,
+  outcome TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS local_step (
@@ -101,6 +103,7 @@ CREATE TABLE IF NOT EXISTS relay_device (
   device_id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   public_key TEXT NOT NULL,
+  access TEXT NOT NULL DEFAULT 'read',
   paired_at TEXT NOT NULL,
   last_seen_at TEXT
 );
@@ -199,13 +202,6 @@ CREATE TABLE IF NOT EXISTS bookings (
 CREATE TABLE IF NOT EXISTS papers (key TEXT PRIMARY KEY, json TEXT, fetched_at INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(base_url UNINDEXED, scope UNINDEXED, kind UNINDEXED, ref UNINDEXED, title, text, tokenize = 'trigram');`;
 
-/** Columns newer than the tables of an existing `state.sqlite`. */
-const ADDED_COLUMNS = [
-  ["approval", "key", "TEXT"],
-  ["approval", "outcome", "TEXT"],
-  ["relay_device", "access", "TEXT NOT NULL DEFAULT 'read'"],
-] as const;
-
 type Row = Record<string, unknown>;
 
 /** A SQLite file with memoized prepared statements and nestable `BEGIN IMMEDIATE` transactions. */
@@ -302,7 +298,7 @@ export interface ApprovalRow {
   key: string;
   outcome: "published" | "cancelled" | null;
 }
-const APPROVAL = "SELECT id, binding_id AS bindingId, COALESCE(key, id) AS key, outcome FROM approval";
+const APPROVAL = "SELECT id, binding_id AS bindingId, key, outcome FROM approval";
 
 export interface Account {
   userid: number;
@@ -336,11 +332,6 @@ export class StateStore extends Sqlite {
   constructor(dataDir: string) {
     super(dataDir, "state.sqlite");
     this.db.exec(STATE_SCHEMA);
-    for (const [table, column, type] of ADDED_COLUMNS) {
-      const known = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-      if (!known.some((c) => c.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
-    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS approval_key ON approval (key)");
     this.sweepBlobs(); // left by a crash, or by versions that kept them
   }
 
@@ -880,10 +871,6 @@ export class IndexStore extends Sqlite {
     super(dataDir, "index.sqlite");
     this.baseUrl = baseUrl;
     this.scope = scope;
-    const cols = this.db.prepare("PRAGMA table_info(entity)").all() as { name: string }[];
-    if (cols.length > 0 && !cols.some((c) => c.name === "scope")) {
-      this.db.exec("DROP TABLE IF EXISTS entity; DROP TABLE IF EXISTS upload_hash; DROP TABLE IF EXISTS search;");
-    }
     this.db.exec(INDEX_SCHEMA);
     const { user_version } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
     if (user_version !== SEARCH_VERSION) this.rebuildRemoteSearch();

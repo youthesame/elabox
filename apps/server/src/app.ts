@@ -166,7 +166,6 @@ interface PendingReview {
   baseFp: string | null;
   approval: Omit<Approval, "approvalId">;
   blobs: Map<string, Uint8Array>;
-  slotAssets: Map<number, PinnedReviewAsset>;
   source: string;
   blockers: string[];
   /** What the reviewer saw, re-checked at Approve: the note file and its draft Steps. */
@@ -2319,7 +2318,6 @@ export async function createApp(cfg: AppConfig) {
         baseFp: base?.fp ?? null,
         source: text,
         blobs,
-        slotAssets,
         blockers,
         path,
         sourceSha256,
