@@ -884,7 +884,7 @@ describe("the cache of a device session", () => {
       ...phoneHandlers,
       "publish.status": () => ({ phase: "idle" }),
       "notes.save": () => ({ ok: true, sha256: "x" }),
-      "asset.peek": () => ({ name: "a.xyz", size: 1, kind: "分子構造", here: true, facts: [], excerpt: "" }),
+      "asset.peek": () => ({ name: "a.xyz", size: 1, kind: "molecule", here: true, facts: [], excerpt: "" }),
       "asset.office": (p: { path: string }) => ({
         kind: "page",
         type: "image/png",

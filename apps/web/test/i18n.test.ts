@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSync } from "vite";
 import { describe, expect, test, vi } from "vitest";
+import type { FilePeek } from "@elabox/protocol";
 import {
   dayText,
   detectLocale,
@@ -91,33 +92,46 @@ describe("in English", () => {
       "2 notes",
       "0 entries",
     ]);
-    expect(spoken(() => trKind("結晶構造"))).toEqual(["結晶構造", "Crystal structure"]);
-    expect(spoken(() => [trUnit("ページ"), trUnit("スライド", 3)])[1]).toEqual(["Page", "Slides"]);
+    expect(spoken(() => trKind("crystal"))).toEqual(["結晶構造", "Crystal structure"]);
+    expect(spoken(() => [trUnit("page"), trUnit("slide", 3)])).toEqual([
+      ["ページ", "スライド"],
+      ["Page", "Slides"],
+    ]);
   });
 
   test("the glance at a file, whose sheets keep their own names", () => {
     const peek = { name: "a", size: 1, here: true, excerpt: "原子" };
-    const cif = {
+    const cif: FilePeek = {
       ...peek,
-      kind: "結晶構造",
+      kind: "crystal",
       facts: [
-        ["原子数", "1 原子"],
-        ["空間群", "P 21/a"],
-      ] as [string, string][],
+        { kind: "atoms", count: 1 },
+        { kind: "spaceGroup", value: "P 21/a" },
+      ],
     };
-    const xlsx = { ...peek, kind: "Excel ブック", facts: [["測定", "12 行"]] as [string, string][] };
+    const xlsx: FilePeek = { ...peek, kind: "xlsx", facts: [{ kind: "sheetRows", sheet: "測定", rows: 12 }] };
     const [ja, en] = spoken(() => [trPeek(cif), trPeek(xlsx)]);
-    expect(ja).toEqual([cif, xlsx]);
+    expect(ja).toEqual([
+      {
+        ...peek,
+        kind: "結晶構造",
+        facts: [
+          ["原子数", "1 原子"],
+          ["空間群", "P 21/a"],
+        ],
+      },
+      { ...peek, kind: "Excel ブック", facts: [["測定", "12 行"]] },
+    ]);
     expect(en).toEqual([
       {
-        ...cif,
+        ...peek,
         kind: "Crystal structure",
         facts: [
           ["Atoms", "1 atom"],
           ["Space group", "P 21/a"],
         ],
       },
-      { ...xlsx, kind: "Excel workbook", facts: [["測定", "12 rows"]] },
+      { ...peek, kind: "Excel workbook", facts: [["測定", "12 rows"]] },
     ]);
   });
 
@@ -130,12 +144,7 @@ describe("in English", () => {
   });
 
   test("no Japanese in the source is left without its English", () => {
-    const say = (s: string) => trPeek({ name: "", size: 0, here: true, excerpt: "", kind: s, facts: [[s, s]] });
-    const known = (text: string) =>
-      spoken(() => {
-        const { kind, facts } = say(text);
-        return [trError(text), kind, ...facts.flat()].some((s) => !JA.test(s));
-      })[1];
+    const known = (text: string) => spoken(() => !JA.test(trError(text)))[1];
     const left = [
       "apps/web/src",
       "apps/desktop/src",
@@ -152,7 +161,6 @@ describe("in English", () => {
         "のコピー", // default suffix of `notes.duplicate` when none is passed
         "mention link リソース", // what the slash menu is searched for
         "step todo チェックリスト",
-        "ページ", // `trUnit`
         "母艦と切断中です。手元の控えを表示しています", // `OFFLINE_BANNER`
       ].sort(),
     );

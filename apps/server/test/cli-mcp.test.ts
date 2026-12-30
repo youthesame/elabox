@@ -176,7 +176,7 @@ describe("CLI", () => {
     const creds = { ELAB_API_KEY: OWNER_KEY, ELAB_BASE_URL: e.fake.url };
     const review = JSON.parse((await cli(["review", "b.md", "--json", ...ws], creds)).out) as {
       reviewId: string;
-      blockers: string[];
+      blockers: unknown[];
       steps: unknown[];
     };
     expect(review).toMatchObject({ blockers: [], steps: [{ body: "weigh 1 g", finished: true }] });
@@ -365,6 +365,11 @@ describe("MCP server (stdio)", () => {
       steps: [{ body: "AI: check pH", finished: true }],
     });
     expect(dry.attachments).toMatchObject([{ relPath: "fig.png", action: "reuse" }]);
+    const planSha = (await c.tool("notes_read", { path: "ai/plan.md" })).json().sha256;
+    await c.tool("notes_set_meta", { path: "ai/plan.md", meta: { category: "Nope" }, openSha256: planSha });
+    expect((await c.tool("publish_dry_run", { path: "ai/plan.md" })).json().blockers).toEqual([
+      'unknown category "Nope"',
+    ]);
 
     // resources: the notes as text/markdown
     const res = (await c.request("resources/list")).result.resources as { uri: string }[];

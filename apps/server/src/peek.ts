@@ -15,7 +15,7 @@ import {
   type Frame,
   type StructureFormat,
 } from "@elabox/notemd";
-import type { FilePeek } from "@elabox/protocol";
+import type { FilePeek, PeekFact } from "@elabox/protocol";
 import { officeGist } from "./office.ts";
 
 type Read = (offset: number, length: number) => Promise<Buffer>;
@@ -61,7 +61,7 @@ interface Structure {
   /** As the file itself states it. */
   formula?: string;
   note?: string;
-  facts?: [string, string][];
+  facts?: PeekFact[];
 }
 
 /** Sums up what the viewer shows first: how a calculation ended. */
@@ -77,8 +77,8 @@ function last(frames: Frame[]): Structure {
 
 function cube(text: string): Structure {
   const { frame, volume } = cubeHead(text);
-  const facts: [string, string][] = [["グリッド", volume.size.join(" × ")]];
-  if (volume.orbitals.length > 1) facts.push(["軌道", `${volume.orbitals.length} 個`]);
+  const facts: PeekFact[] = [{ kind: "grid", size: volume.size }];
+  if (volume.orbitals.length > 1) facts.push({ kind: "orbitals", count: volume.orbitals.length });
   return { ...last([frame]), facts };
 }
 
@@ -144,14 +144,16 @@ const STRUCTURES: Record<StructureFormat, (text: string) => Structure> = {
 function structure(format: StructureFormat, text: string): Pick<FilePeek, "facts" | "excerpt"> {
   const s = STRUCTURES[format](text);
   const made = s.formula || (s.elements.length ? formula(s.elements) : null);
-  const [a, b, c, ...angles] = s.cell ?? [];
-  const facts: [string, string][] = [];
-  if (made) facts.push(["組成式", made]);
-  if (s.elements.length) facts.push([format === "cif" ? "非対称単位" : "原子数", `${s.elements.length} 原子`]);
-  if (s.frames && s.frames > 1) facts.push([format === "sdf" ? "分子数" : "フレーム", String(s.frames)]);
-  if (a) facts.push(["a, b, c", `${a}, ${b}, ${c} Å`]);
-  if (angles.length && angles.every(Boolean)) facts.push(["α, β, γ", `${angles.join(", ")}°`]);
-  if (format === "cif" && s.note) facts.push(["空間群", s.note]);
+  const [a, b, c, alpha, beta, gamma] = s.cell ?? [];
+  const facts: PeekFact[] = [];
+  if (made) facts.push({ kind: "formula", value: made });
+  if (s.elements.length)
+    facts.push({ kind: "atoms", count: s.elements.length, ...(format === "cif" && { asymmetric: true }) });
+  if (s.frames && s.frames > 1)
+    facts.push(format === "sdf" ? { kind: "molecules", count: s.frames } : { kind: "frames", count: s.frames });
+  if (a && b && c) facts.push({ kind: "cellLengths", a, b, c });
+  if (alpha && beta && gamma) facts.push({ kind: "cellAngles", alpha, beta, gamma });
+  if (format === "cif" && s.note) facts.push({ kind: "spaceGroup", value: s.note });
   return { facts: [...facts, ...(s.facts ?? [])], excerpt: format === "cif" ? "" : (s.note ?? "").slice(0, MAX_LINE) };
 }
 

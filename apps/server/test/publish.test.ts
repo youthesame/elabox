@@ -165,7 +165,7 @@ describe("one-way Publish through the Outbox", () => {
     expect(app.binding(NOTE)!.kernel.job?.phase).toBe("blockedLocked");
     expect(fake.requests.slice(before).every((r) => r.method === "GET")).toBe(true);
     // the review itself refuses as well
-    expect((await app.call("publish.review", { path: NOTE })).blockers.join()).toMatch(/locked/);
+    expect((await app.call("publish.review", { path: NOTE })).blockers).toContainEqual({ kind: "locked" });
   });
 
   test("a remote edit after review is a 3-way conflict: zero write effects", async () => {
@@ -336,7 +336,7 @@ describe("hardened scope, conflict, Steps, duplicate, and offline cache invarian
     await app.call("notes.save", { path: NOTE, text: withPerms, openSha256: opened.sha256 });
 
     const revConflict = await app.call("publish.review", { path: NOTE });
-    expect(revConflict.blockers.join(";")).toMatch(/remote entry changed/);
+    expect(revConflict.blockers).toContainEqual({ kind: "remoteChanged" });
     expect(revConflict.bodyHtml.base).toContain("Synthesis A");
     expect(revConflict.fields.find((f) => f.field === "canread")?.local).toBe(
       '20 {"teams":[],"users":[],"teamgroups":[]}',
@@ -1122,7 +1122,7 @@ describe("Round 4 regressions", () => {
     writeFileSync(join(root, "root.md"), "# Root\n\n![x](../specimen.png)\n");
     const r = await app.call("publish.review", { path: "root.md" });
     expect(r.attachments.map((a) => [a.relPath, a.action])).toEqual([["../specimen.png", "missing"]]);
-    expect(r.blockers).toContain("missing attachment ../specimen.png");
+    expect(r.blockers).toContainEqual({ kind: "missingAttachment", path: "../specimen.png" });
   });
 
   test("remote.duplicate percent-encodes # in attachment file names so the copy re-resolves them", async () => {
@@ -1175,7 +1175,7 @@ describe("Round 4 regressions", () => {
     ]) {
       writeFileSync(join(root, NOTE), text.replace("tags: [PCR]\n", `tags: [PCR]\n${bad}`));
       const rb = await app.call("publish.review", { path: NOTE });
-      expect(rb.blockers.join(";"), bad).toMatch(/permissions must declare both canread and canwrite/);
+      expect(rb.blockers, bad).toContainEqual({ kind: "invalidPermissions" });
     }
   });
 
@@ -1195,11 +1195,12 @@ describe("Round 4 regressions", () => {
     const remoteStep = fake.steps.find((s) => s.id === sid)!;
     remoteStep.body = "Measure B";
     const blocked = await app.call("publish.review", { path: NOTE });
-    expect(blocked.blockers).toContain('step "Measure A" was edited remotely to "Measure B"');
+    expect(blocked.blockers).toContainEqual({ kind: "stepEdited", body: "Measure A", remoteBody: "Measure B" });
     fake.steps.splice(fake.steps.indexOf(remoteStep), 1);
-    expect((await app.call("publish.review", { path: NOTE })).blockers).toContain(
-      'step "Measure A" no longer exists remotely',
-    );
+    expect((await app.call("publish.review", { path: NOTE })).blockers).toContainEqual({
+      kind: "stepMissing",
+      body: "Measure A",
+    });
     fake.steps.push({ ...remoteStep, body: "Measure A" });
     const ok = await app.call("publish.review", { path: NOTE });
     expect(ok.blockers).toEqual([]);
@@ -1271,8 +1272,8 @@ describe("sol-loop Round 1 regressions", () => {
 
   test("S2: present-but-empty permissions, malformed YAML and duplicate keys all block the review", async () => {
     const { app, root } = await start();
-    const permsBlocker = /permissions must declare both canread and canwrite/;
-    const yamlBlocker = /frontmatter YAML is invalid/;
+    const permsBlocker = { kind: "invalidPermissions" };
+    const yamlBlocker = expect.objectContaining({ kind: "invalidFrontmatter" });
     for (const [front, blocker] of [
       ["tags: [PCR]\npermissions: null\n", permsBlocker],
       ["tags: [PCR]\npermissions:\n", permsBlocker],
@@ -1297,7 +1298,7 @@ describe("sol-loop Round 1 regressions", () => {
     ] as const) {
       writeFileSync(join(root, NOTE), text.replace("tags: [PCR]\n", front));
       const r = await app.call("publish.review", { path: NOTE });
-      expect(r.blockers.join(";"), front).toMatch(blocker);
+      expect(r.blockers, front).toContainEqual(blocker);
     }
     // half-typed YAML never breaks opening or listing the note
     const opened = await app.call("notes.open", { path: NOTE });
@@ -1305,7 +1306,7 @@ describe("sol-loop Round 1 regressions", () => {
     expect((await app.call("notes.list", {})).some((n) => n.path === NOTE)).toBe(true);
     // valid scalar lists keep working
     writeFileSync(join(root, NOTE), text.replace("tags: [PCR]\n", "tags: [PCR, 42]\n"));
-    expect((await app.call("publish.review", { path: NOTE })).blockers.join(";")).not.toMatch(yamlBlocker);
+    expect((await app.call("publish.review", { path: NOTE })).blockers).not.toContainEqual(yamlBlocker);
     expect((await app.call("notes.open", { path: NOTE })).meta.tags).toEqual(["PCR", "42"]);
     // The whole header: empty/comment-only is no metadata; an explicit null root or a non-plain mapping is not a mapping.
     const body = text.slice(text.indexOf("---\n", 4) + 4);
@@ -1321,7 +1322,7 @@ describe("sol-loop Round 1 regressions", () => {
       "!!omap\n- a: 1\n- a: 2\n",
     ]) {
       writeFileSync(join(root, NOTE), `---\n${header}---\n${body}`);
-      expect((await app.call("publish.review", { path: NOTE })).blockers.join(";"), header).toMatch(yamlBlocker);
+      expect((await app.call("publish.review", { path: NOTE })).blockers, header).toContainEqual(yamlBlocker);
     }
   });
 
@@ -1513,7 +1514,7 @@ describe("sol-loop Round 1 regressions", () => {
     fake.steps.find((s) => s.id === sid)!.deadline = "2026-12-31 00:00:00";
     const before = fake.requests.length;
     const r = await app.call("publish.review", { path: NOTE });
-    expect(r.blockers.join(";")).toMatch(/step "weigh" has a deadline/);
+    expect(r.blockers).toContainEqual({ kind: "stepHasDeadline", body: "weigh" });
     await expect(app.call("publish.approve", { reviewId: r.reviewId, approvalId: randomUUID() })).rejects.toThrow(
       /deadline/,
     );

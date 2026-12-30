@@ -124,7 +124,7 @@ export function officePages({ timeoutMs = TIMEOUT_MS, idleMs = IDLE_MS } = {}) {
         count: r.count,
         ratio: r.ratio,
         version,
-        unit: ext === ".pptx" ? "スライド" : "ページ",
+        unit: ext === ".pptx" ? "slide" : "page",
       };
     if (r.kind === "page") {
       const { kind, png, width, height } = r;

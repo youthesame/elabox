@@ -2007,7 +2007,7 @@ describe("eLabFTW に反映", () => {
         "publish.review": () => ({
           ...review(),
           attachments: [{ ...row, action: "upload", uploadId: null }],
-          blockers: ["disconnected attachment research:x/a.png"],
+          blockers: [{ kind: "disconnectedAttachment", path: "research:x/a.png" }],
         }),
       },
       async () => {
@@ -2756,9 +2756,9 @@ describe("the lab bench", () => {
       return {
         name: p.path ?? `u${p.uploadId}`,
         size: 9,
-        kind: "?",
+        kind: "file",
         here: p.path !== undefined || p.uploadId === 6,
-        facts: p.path === "exp/run.csv" ? [["Sheet1", "3 行"]] : [],
+        facts: p.path === "exp/run.csv" ? [{ kind: "sheetRows", sheet: "Sheet1", rows: 3 }] : [],
         excerpt: "t,x",
       };
     };
@@ -4448,7 +4448,7 @@ describe("what is in a file", () => {
     ];
     const over = {
       "attachments.list": () => ({ local, remote: [] }),
-      "asset.peek": () => ({ name: "crowd.xyz", size: 9, kind: "?", here: true, facts: [], excerpt: "C 0 0 0" }),
+      "asset.peek": () => ({ name: "crowd.xyz", size: 9, kind: "molecule", here: true, facts: [], excerpt: "C 0 0 0" }),
     };
     await withHandlers(over, async () => {
       localStorage.setItem("elabox.railView", '"card"');
@@ -4526,7 +4526,7 @@ describe("what is in a file", () => {
     const office = ({ path, page }: { path: string; page?: number }) =>
       page
         ? { kind: "page", type: "image/png", base64: btoa("png"), width: 16, height: 9 }
-        : { kind: "pages", unit: path.endsWith("pptx") ? "スライド" : "ページ", count: 2, ratio: 0.5625 };
+        : { kind: "pages", unit: path.endsWith("pptx") ? "slide" : "page", count: 2, ratio: 0.5625 };
     await withHandlers({ "asset.office": office }, async () => {
       await show();
       const pages = [
@@ -4629,8 +4629,8 @@ describe("what is in a file", () => {
           { name: "二枚目", rows: [["", "y"]], more: true, uncalculated: 0 },
         ],
       },
-      "exp/talk.pptx": { kind: "pages", unit: "スライド", count: 3, ratio: 0.5625, version: "v1" },
-      "exp/doc.docx": { kind: "pages", unit: "ページ", count: 1, ratio: 1.414, version: "d1" },
+      "exp/talk.pptx": { kind: "pages", unit: "slide", count: 3, ratio: 0.5625, version: "v1" },
+      "exp/doc.docx": { kind: "pages", unit: "page", count: 1, ratio: 1.414, version: "d1" },
     };
     let drawn = "QUJD";
     let talkVer = "v1";
@@ -4717,9 +4717,9 @@ describe("what is in a file", () => {
     const card = {
       name: "job.out",
       size: 2048,
-      kind: "ログ",
+      kind: "log",
       here: true,
-      facts: [["原子数", "5 原子"]],
+      facts: [{ kind: "atoms", count: 5 }],
       excerpt: "a\nNormal termination",
     };
     const over = {
@@ -4741,7 +4741,7 @@ describe("what is in a file", () => {
       expect($(".peek-card")).toBeNull();
       expect(await rest(button("job.out"))).toContain("Normal termination");
       // an image that is only in eLabFTW is named, not fetched
-      Object.assign(card, { name: "far.png", kind: "画像", here: false, facts: [], excerpt: "" });
+      Object.assign(card, { name: "far.png", kind: "image", here: false, facts: [], excerpt: "" });
       await rest(button("t.xlsx"));
       expect(await rest(button("t.xlsx"))).toBe("far.png画像 · 2.0 KB");
       expect($(".peek-card img")).toBeNull();
@@ -4758,9 +4758,9 @@ describe("what is in a file", () => {
     const card = {
       name: "talk.pptx",
       size: 9,
-      kind: "PowerPoint",
+      kind: "pptx",
       here: true,
-      facts: [["スライド", "2 枚"]],
+      facts: [{ kind: "slides", count: 2 }],
       excerpt: "題",
     };
     const over = {
@@ -4768,7 +4768,7 @@ describe("what is in a file", () => {
       "asset.office": note("asset.office", ({ page }: { page?: number }) =>
         page
           ? { kind: "page", type: "image/png", base64: "QUJD", width: 16, height: 9 }
-          : { kind: "pages", unit: "スライド", count: 2, ratio: 0.5625 },
+          : { kind: "pages", unit: "slide", count: 2, ratio: 0.5625 },
       ),
     };
     disk = withFiles.replace("Hello", "[talk](research:p/talk.pptx) Hello");
@@ -4815,11 +4815,11 @@ describe("what is in a file", () => {
       "asset.peek": (p: { path?: string; uploadId?: number }) => ({
         name: "x",
         size: 9,
-        kind: "?",
+        kind: "molecule",
         here: p.uploadId !== 5,
         facts: [
-          ["組成式", "C2 H6"],
-          ["原子数", "8 原子"],
+          { kind: "formula", value: "C2 H6" },
+          { kind: "atoms", count: 8 },
         ],
         excerpt: "C 0 0 0",
       }),
@@ -5045,7 +5045,14 @@ describe("what is in a file", () => {
       "notes.list": () => [published],
       "notes.open": () => ({ path: PATH, text: disk, sha256: sha(disk), meta: {}, assets: [], summary: published }),
       "attachments.list": () => ({ local: [], remote: uploads }),
-      "asset.peek": note("asset.peek", () => ({ name: "near.xyz", size: 10, kind: "?", here, facts: [], excerpt: "" })),
+      "asset.peek": note("asset.peek", () => ({
+        name: "near.xyz",
+        size: 10,
+        kind: "molecule",
+        here,
+        facts: [],
+        excerpt: "",
+      })),
       "asset.get": note("asset.get", (p: never) => {
         if (!there) throw new Error("この添付ファイルは手元に保存されていません。");
         return get({ ...(p as object), path: "exp/opt.xyz" } as never);
@@ -5251,9 +5258,9 @@ describe("in English", () => {
         "asset.peek": () => ({
           name: "job.out",
           size: 2048,
-          kind: "ログ",
+          kind: "log",
           here: true,
-          facts: [["原子数", "5 原子"]],
+          facts: [{ kind: "atoms", count: 5 }],
           excerpt: "a",
         }),
         "notes.duplicate": (p: object) => {

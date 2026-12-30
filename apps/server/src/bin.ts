@@ -5,15 +5,16 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type {
-  ElabComment,
-  EntityType,
-  NoteMeta,
-  PublishReview,
-  PublishStatus,
-  RemoteView,
-  StepView,
-  UiHere,
+import {
+  blockerText,
+  type ElabComment,
+  type EntityType,
+  type NoteMeta,
+  type PublishReview,
+  type PublishStatus,
+  type RemoteView,
+  type StepView,
+  type UiHere,
 } from "@elabox/protocol";
 import { createApp, type App } from "./app.ts";
 import { attach, type RpcCaller } from "./client.ts";
@@ -145,7 +146,7 @@ function printReview(out: Out, r: PublishReview, attached: boolean) {
   if (r.tagsToAdd.length) out(`  + tags: ${r.tagsToAdd.join(", ")}`);
   if (r.linksToAdd.length) out(`  + links: ${r.linksToAdd.join(", ")}`);
   for (const n of r.csvNotice) out(`  note: ${n}`);
-  if (r.blockers.length) for (const b of r.blockers) out(`BLOCKED: ${b}`);
+  if (r.blockers.length) for (const b of r.blockers) out(`BLOCKED: ${blockerText(b)}`);
   else if (attached) out(`approve in elabox GUI: elabox review ${r.path} --open`);
   else out(`approve: elabox publish ${r.path} --approve ${r.reviewId}`);
 }

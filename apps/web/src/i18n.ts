@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { useSyncExternalStore } from "react";
-import type { FilePeek } from "@elabox/protocol";
+import type { FileKindId, FilePeek, PeekFact } from "@elabox/protocol";
 
 export type Locale = "ja" | "en";
 /** The same words in both languages. A table holds these, and `tr(...words)` picks one when it is shown. */
@@ -69,59 +69,67 @@ export function timeText(iso: string | number) {
   return `${dayText(d.getDate(), d.getMonth() + 1, d.getFullYear())} ${hhmm}`;
 }
 
-// ---------- what the host says in Japanese ----------
+// ---------- file kinds, peeks and units ----------
 
-const KINDS: Record<string, string> = {
-  結晶構造: "Crystal structure",
-  分子構造: "Molecular structure",
-  "MD トラジェクトリ": "MD trajectory",
-  "軌道・電子密度": "Orbitals and density",
-  画像: "Image",
-  表: "Table",
-  文書: "Document",
-  "Word 文書": "Word document",
-  "Excel ブック": "Excel workbook",
-  スライド: "Presentation",
-  ログ: "Log",
-  テキスト: "Text",
-  コード: "Code",
-  ファイル: "File",
+const KINDS: Record<FileKindId, Words> = {
+  crystal: ["結晶構造", "Crystal structure"],
+  molecule: ["分子構造", "Molecular structure"],
+  trajectory: ["MD トラジェクトリ", "MD trajectory"],
+  orbital: ["軌道・電子密度", "Orbitals and density"],
+  docx: ["Word 文書", "Word document"],
+  xlsx: ["Excel ブック", "Excel workbook"],
+  pptx: ["PowerPoint", "PowerPoint"],
+  pdf: ["PDF", "PDF"],
+  image: ["画像", "Image"],
+  log: ["ログ", "Log"],
+  table: ["表", "Table"],
+  text: ["テキスト", "Text"],
+  file: ["ファイル", "File"],
 };
 /** What kind of file it is, from `kindOf` or `FilePeek.kind`. */
-export const trKind = (kind: string) => tr(kind, KINDS[kind] ?? kind);
+export const trKind = (kind: FileKindId) => tr(...KINDS[kind]);
 
-const FACTS: Record<string, string> = {
-  組成式: "Formula",
-  原子数: "Atoms",
-  分子数: "Molecules",
-  非対称単位: "Asymmetric unit",
-  空間群: "Space group",
-  フレーム: "Frames",
-  グリッド: "Grid",
-  軌道: "Orbitals",
-  シート: "Sheets",
-  測定: "Rows",
-  スライド: "Slides",
+export type DisplayFilePeek = Omit<FilePeek, "kind" | "facts"> & {
+  kind: string;
+  facts: [string, string][];
 };
-const UNITS: Record<string, (n: number) => string> = {
-  原子: (n) => plural(n, "atom"),
-  行: (n) => plural(n, "row"),
-  個: String,
-  枚: String,
-};
-export function trPeek(peek: FilePeek): FilePeek {
-  if (current === "ja") return peek;
-  // the facts of a workbook go by the names of its sheets, which are the user's own
-  const named = peek.kind === "Excel ブック";
-  const facts = peek.facts.map(([key, value]): [string, string] => {
-    const [, n, unit = ""] = /^(\d+) (\S+)$/.exec(value) ?? [];
-    return [named ? key : (FACTS[key] ?? key), UNITS[unit]?.(Number(n)) ?? value];
-  });
-  return { ...peek, kind: trKind(peek.kind), facts };
+
+function trFact(f: PeekFact): [string, string] {
+  switch (f.kind) {
+    case "formula":
+      return [tr("組成式", "Formula"), f.value];
+    case "atoms":
+      return [
+        f.asymmetric ? tr("非対称単位", "Asymmetric unit") : tr("原子数", "Atoms"),
+        tr(`${f.count} 原子`, plural(f.count, "atom")),
+      ];
+    case "molecules":
+      return [tr("分子数", "Molecules"), String(f.count)];
+    case "frames":
+      return [tr("フレーム", "Frames"), String(f.count)];
+    case "cellLengths":
+      return ["a, b, c", `${f.a}, ${f.b}, ${f.c} Å`];
+    case "cellAngles":
+      return ["α, β, γ", `${f.alpha}, ${f.beta}, ${f.gamma}°`];
+    case "spaceGroup":
+      return [tr("空間群", "Space group"), f.value];
+    case "grid":
+      return [tr("グリッド", "Grid"), f.size.join(" × ")];
+    case "orbitals":
+      return [tr("軌道", "Orbitals"), tr(`${f.count} 個`, String(f.count))];
+    case "sheetRows":
+      return [f.sheet, tr(`${f.rows} 行`, plural(f.rows, "row"))];
+    case "slides":
+      return [tr("スライド", "Slides"), tr(`${f.count} 枚`, String(f.count))];
+  }
 }
 
-export const trUnit = (unit: "スライド" | "ページ", count = 1) =>
-  tr(unit, `${unit === "スライド" ? "Slide" : "Page"}${count === 1 ? "" : "s"}`);
+export function trPeek(peek: FilePeek): DisplayFilePeek {
+  return { ...peek, kind: trKind(peek.kind), facts: peek.facts.map(trFact) };
+}
+
+export const trUnit = (unit: "slide" | "page", count = 1) =>
+  unit === "slide" ? tr("スライド", count === 1 ? "Slide" : "Slides") : tr("ページ", count === 1 ? "Page" : "Pages");
 
 /** Errors are thrown in Japanese, here and on the host, and put into the language of this screen where they are shown. */
 const ERRORS: Record<string, string> = {

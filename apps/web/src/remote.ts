@@ -414,7 +414,7 @@ export class DeviceSession implements RpcTransport {
     const isPathAsset = isAssetRead(method) && params !== null && typeof params === "object" && "path" in params;
     // a file is the same, wherever the host may take it from
     const named = JSON.stringify(params, (k, v: unknown) => (k === "localOnly" ? undefined : v));
-    const key = `${this.cache}${isPathAsset ? "path:" : ""}${method}:${named}`;
+    const key = `${this.cache}${isPathAsset ? "path:" : ""}${method}:2:${named}`;
     const channel = this.channel;
     if (this.state.conn !== "online" || !channel || !this.ws) {
       const cached = cacheable(method) && !fresh ? await this.opts.kv.get<RpcResult<M>>(key) : undefined;
