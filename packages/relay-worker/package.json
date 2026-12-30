@@ -1,0 +1,17 @@
+{
+  "name": "@elabox/relay-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2024 --external:cloudflare:* --outfile=dist/worker.js",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@elabox/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@elabox/testkit": "workspace:*",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261207.1"
+  }
+}

@@ -1,0 +1,47 @@
+# Docker twin of the Apple `container` path; elab-container.sh falls back to it when `container` is absent
+# (same pinned digests from images.env). By hand:
+#   docker compose --env-file packages/testkit/contract/images.env -f packages/testkit/contract/docker-compose.test.yml up -d --wait
+#   docker compose ... exec web /elabftw/bin/init db:populate /var/lib/elabftw/seed.yml -y --fast
+#   ELAB_URL=http://127.0.0.1:3148 ELAB_OWNER_KEY=elabox-contract-owner-key ELAB_PEER_KEY=elabox-contract-peer-key \
+#     pnpm exec vitest run --project contract-live
+#   docker compose ... down -v
+name: elabox-contract
+services:
+  db:
+    image: ${MYSQL_IMAGE}
+    environment:
+      MYSQL_ROOT_PASSWORD: contract-root
+      MYSQL_DATABASE: elabftw
+      MYSQL_USER: elabftw
+      MYSQL_PASSWORD: contract-db
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h127.0.0.1", "-uelabftw", "-pcontract-db", "--silent"]
+      interval: 2s
+      retries: 90
+  web:
+    image: ${ELAB_IMAGE}
+    user: "1000:1000"
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:${ELAB_PORT:-3148}:8080"]
+    environment:
+      DB_HOST: db
+      DB_NAME: elabftw
+      DB_USER: elabftw
+      DB_PASSWORD: contract-db
+      SECRET_KEY: ${ELAB_SECRET_KEY}
+      SITE_URL: http://127.0.0.1:${ELAB_PORT:-3148}
+      DISABLE_HTTPS: "true"
+      PHP_TIMEZONE: UTC
+      TZ: UTC
+    volumes:
+      - ./seed.yml:/var/lib/elabftw/seed.yml:ro
+    tmpfs:
+      - /run:mode=755,uid=1000,gid=1000,exec,nosuid,nodev
+      - /var/cache/elabftw:mode=755,uid=1000,gid=1000,exec,nosuid,nodev
+      - /var/lib/elabftw/exports:mode=755,uid=1000,gid=1000,noexec,nosuid,nodev
+      - /var/lib/elabftw/uploads:mode=755,uid=1000,gid=1000,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "sh", "/etc/nginx/healthcheck.sh"]
+      interval: 2s
+      retries: 90

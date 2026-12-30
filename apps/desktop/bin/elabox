@@ -1,0 +1,21 @@
+#!/bin/sh
+# elabox CLI. Symlink it onto PATH (e.g. ~/.local/bin/elabox), from the repository or from an installed app
+# (/Applications/elabox.app/Contents/Resources/bin/elabox). Runs bin.mjs inside the desktop app's Electron
+# (ELECTRON_RUN_AS_NODE=1, no separate Node needed): its own app first, else an installed one, else plain Node.
+# POSIX sh on macOS and Linux: symlinks are followed with plain `readlink` (BSD and GNU alike, no `-f`).
+self=$0
+while [ -h "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+dir=$(cd "$(dirname "$self")" && pwd -P)
+bin=$dir/../app.asar.unpacked/dist/bin.mjs
+[ -f "$bin" ] || bin=$dir/../../server/dist/bin.mjs
+for electron in "$dir/../../MacOS/elabox" "$dir/../../elabox" "$ELABOX_ELECTRON" \
+  /Applications/elabox.app/Contents/MacOS/elabox /opt/elabox/elabox; do
+  if [ -f "$electron" ] && [ -x "$electron" ]; then ELECTRON_RUN_AS_NODE=1 exec "$electron" "$bin" "$@"; fi
+done
+exec node "$bin" "$@"

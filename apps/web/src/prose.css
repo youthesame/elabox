@@ -1,0 +1,242 @@
+/*
+ * The text of a note, the same where it is written (the editor) and where it is read (the sandboxed previews embed
+ * this file). Nothing here may need the rest of the app but its colour and font tokens.
+ */
+.doc {
+  color: var(--fg);
+  font: 14px/1.86 var(--ui);
+  line-break: strict;
+  overflow-wrap: anywhere;
+  text-autospace: normal;
+}
+.doc :where(p, ul, ol, dl, dd, pre, blockquote, table) {
+  margin: 0;
+}
+.doc > * + *,
+.doc div > * + p {
+  margin-top: 12px;
+}
+.doc :is(h1, h2, h3, h4, h5, h6) {
+  margin: 26px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.doc h1 {
+  font-size: 19px;
+}
+.doc h2 {
+  font-size: 16.5px;
+}
+.doc figure {
+  margin: 18px 0 20px;
+}
+.doc :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 5px;
+}
+.doc > :first-child {
+  margin-top: 0;
+}
+.doc a {
+  border-radius: 3px;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.doc a:hover {
+  background: var(--hover);
+  text-decoration-color: currentColor;
+}
+.doc :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.doc li::marker {
+  color: var(--muted);
+}
+.doc code {
+  padding: 0.12em 0.36em;
+  border-radius: 4px;
+  background: var(--hover);
+  font: 0.88em/1.5 var(--mono);
+}
+.doc pre {
+  padding: 13px 15px;
+  border-radius: 8px;
+  background: var(--sunken);
+  font: 12.5px/1.65 var(--mono);
+  overflow: auto;
+}
+.doc pre code {
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+.doc blockquote {
+  padding-left: 14px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--soft);
+}
+.doc hr {
+  height: 1px;
+  margin: 24px 0;
+  border: 0;
+  background: var(--line);
+}
+.doc table {
+  width: 100%;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.doc :is(td, th) {
+  position: relative;
+  min-width: 4em;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.doc th {
+  border-color: var(--line-strong);
+  color: var(--muted);
+  font-weight: 500;
+}
+/* a plot is drawn for paper: its black axes need the white behind them in the dark, too */
+.doc img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 5px;
+  background: #ffffff;
+}
+.doc figure img {
+  display: block;
+  border: 1px solid var(--line);
+}
+.doc figcaption {
+  margin-top: 6px;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.doc math[display="block"] {
+  padding: 10px 8px;
+  overflow-x: auto;
+}
+sub,
+sup {
+  font-size: 0.72em;
+  line-height: 0;
+}
+mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--warn) 32%, transparent);
+  color: inherit;
+}
+/* a link on a line of its own; `.bm` holds what the card adds to it */
+.doc .bookmark {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  padding: 9px 10px 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.doc .bookmark:hover {
+  border-color: var(--line-strong);
+}
+/* what the editor puts after the card for its cursor */
+.doc .bookmark > :is(img, br) {
+  display: none;
+}
+.doc .bookmark > :not(.bm, img, br) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: start;
+  max-width: 100%;
+  font-size: 14px;
+}
+.doc .bookmark.bare > :not(.bm, img, br) {
+  grid-column: 2;
+  grid-row: 3;
+  font-size: 12px;
+}
+.bm {
+  display: contents;
+  user-select: none;
+}
+.bm-head {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin-bottom: 3px;
+}
+.bm-head b {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.bm small {
+  color: var(--soft);
+  font-size: 12px;
+}
+.bm-kind {
+  grid-column: 1;
+  grid-row: 3;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 11px;
+}
+.bm-id {
+  grid-column: 2;
+  grid-row: 3;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bare .bm-id {
+  display: none;
+}
+.bm-acts {
+  display: flex;
+  grid-column: 3;
+  grid-row: 3;
+  gap: 2px;
+}
+.bm button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.bm button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.bm .icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

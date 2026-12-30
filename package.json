@@ -1,0 +1,34 @@
+{
+  "name": "elabox",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "fmt": "oxfmt \"**/*.{ts,tsx,js,css,json,md}\"",
+    "lint": "oxlint",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present typecheck",
+    "check": "pnpm run fmt --check && pnpm run lint && pnpm run typecheck && pnpm lean:check",
+    "test": "pnpm lean:build && pnpm build && vitest run",
+    "lean:build": "cd spec/lean && lake build",
+    "lean:check": "pnpm lean:build",
+    "contract": "packages/testkit/contract/elab-container.sh run vitest run --project contract-live",
+    "dev": "pnpm --filter @elabox/server dev",
+    "desktop": "pnpm --filter @elabox/desktop start"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "fast-check": "^4.11.0",
+    "jsdom": "^31.0.1",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,114 @@
+name: Release
+# By hand only: a pushed tag would head the feed that installed apps read, with nothing to download.
+# The draft has no tag; publishing it makes one.
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          lean: true
+      - run: pnpm check
+      - run: |
+          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a pnpm test
+  # a draft until every platform has uploaded: no app is offered a version it cannot download yet
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tag
+        run: |
+          tag="v$(jq -r .version apps/desktop/package.json)"
+          case "$(gh release view "$tag" --json isDraft --jq .isDraft || true)" in
+            false)
+              echo "::error::Release $tag is already published; bump version first"
+              exit 1 ;;
+            true) gh release delete "$tag" --yes ;; # with what an earlier attempt left in it
+          esac
+          gh release create "$tag" --draft --prerelease --generate-notes --title "$tag" --target "$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  build:
+    needs: draft
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            args: --mac --arm64 --x64
+            unpacked: mac-arm64
+            app: elabox.app/Contents/MacOS/elabox
+          - os: windows-latest
+            args: --win --x64
+            unpacked: win-unpacked
+            app: elabox.exe
+          - os: ubuntu-latest
+            args: --linux --x64
+            unpacked: linux-unpacked
+            app: elabox
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false # packages run code of their own when they are installed
+      - uses: ./.github/actions/setup
+        with:
+          install-args: --cpu=x64 --cpu=arm64 # the native code of both Macs
+      - run: pnpm build
+      - name: Package
+        run: |
+          # An empty CSC_LINK counts as a certificate. Without one the Mac app is signed ad hoc: Apple silicon
+          # calls a downloaded app with no valid signature damaged, and offers no way to open it.
+          [ -n "$CSC_LINK" ] || { unset CSC_LINK; adhoc=-c.mac.identity=-; }
+          pnpm --filter @elabox/desktop exec electron-builder ${{ matrix.args }} --publish never $adhoc
+        env:
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Test the packaged app, its CLI and its files, away from the repository
+        run: |
+          cp -R apps/desktop/release/${{ matrix.unpacked }} "$RUNNER_TEMP/packaged"
+          export ELABOX_APP="$RUNNER_TEMP/packaged/${{ matrix.app }}"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            xvfb-run -a pnpm vitest run apps/desktop
+          else
+            pnpm vitest run apps/desktop
+          fi
+      - name: Upload what was tested
+        run: |
+          rm -f apps/desktop/release/builder-*
+          gh release upload "$TAG" apps/desktop/release/elabox-* apps/desktop/release/*.yml --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          TAG: ${{ needs.draft.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  publish:
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+        env:
+          TAG: ${{ needs.draft.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

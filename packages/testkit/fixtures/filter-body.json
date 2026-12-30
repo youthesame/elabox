@@ -1,0 +1,37 @@
+[
+  {
+    "name": "figure",
+    "input": "<figure><img src=\"app/download.php?f=95%2Fx.png&amp;name=%E5%9B%B3%201%20(%E8%A9%A6%E6%96%99).png&amp;storage=1\" width=\"80%\" alt=\"whatever\"><figcaption>図 1 H<sub>2</sub>O</figcaption></figure>",
+    "stored": "<figure><img src=\"app/download.php?f=95%2Fx.png&amp;name=%E5%9B%B3%201%20(%E8%A9%A6%E6%96%99).png&amp;storage=1\" width=\"80%\" alt=\"download.php?f=95%2Fx.png&amp;name=%E5%9B%B3%201%20(%E8%A9%A6%E6%96%99).png&amp;storage=1\"><figcaption>図 1 H<sub>2</sub>O</figcaption></figure>"
+  },
+  {
+    "name": "inline",
+    "input": "<p>a <s>old</s> <del>gone</del> x<sup>2</sup> H<sub>2</sub>O $a < b$ and $c > d$ and \\$100 and $a*b*c$ &amp; R&D</p>",
+    "stored": "<p>a <s>old</s> gone x<sup>2</sup> H<sub>2</sub>O $a &lt; b$ and $c &gt; d$ and \\$100 and $a*b*c$ &amp; R&amp;D</p>"
+  },
+  {
+    "name": "display",
+    "input": "$$\\begin{aligned} x &= 1 \\\\ y &< 2 \\end{aligned}$$",
+    "stored": "$$\\begin{aligned} x &amp;= 1 \\\\ y &amp;&lt; 2 \\end{aligned}$$"
+  },
+  {
+    "name": "table",
+    "input": "<table><thead><tr><th style=\"text-align:right\">A</th><th align=\"center\">B</th></tr></thead><tbody><tr><td colspan=\"2\">c<br>d</td></tr><tr><td rowspan=\"1\">e</td><td>f</td></tr></tbody></table>",
+    "stored": "<table><tr><th style=\"text-align:right;\">A</th><th>B</th></tr><tr><td colspan=\"2\">c<br>d</td></tr><tr><td rowspan=\"1\">e</td><td>f</td></tr></table>"
+  },
+  {
+    "name": "misc",
+    "input": "<h2 id=\"x\">Head</h2><!-- comment --><details><summary>More</summary>\n<p>hidden</p></details>\n<pre class=\"language-python\"><code>if a &lt; b: print(\"$x$\")</code></pre>",
+    "stored": "<h2>Head</h2><details><summary>More</summary>\n<p>hidden</p></details>\n<pre class=\"language-python\"><code>if a &lt; b: print(\"$x$\")</code></pre>"
+  },
+  {
+    "name": "compiled",
+    "input": "<h1>Synthesis</h1>\n<p>Yield of H<sub>2</sub>O: $\\eta = 1 - e^{-kt}$, price \\$100.</p>\n<figure><img src=\"app/download.php?f=ab%2Fcd.png&amp;name=fig.png&amp;storage=1\" width=\"60%\"><figcaption>Fig. 1</figcaption></figure>\n<table>\n<tr>\n<th style=\"text-align:left\">a</th>\n<th style=\"text-align:right\">b</th>\n</tr>\n<tr>\n<td>1<br>2</td>\n<td>3</td>\n</tr>\n</table>\n<pre class=\"language-python\"><code>x = \"$5\"\n</code></pre>\n<ul>\n<li><s>gone</s></li>\n</ul>\n",
+    "stored": "<h1>Synthesis</h1>\n<p>Yield of H<sub>2</sub>O: $\\eta = 1 - e^{-kt}$, price \\$100.</p>\n<figure><img src=\"app/download.php?f=ab%2Fcd.png&amp;name=fig.png&amp;storage=1\" width=\"60%\" alt=\"download.php?f=ab%2Fcd.png&amp;name=fig.png&amp;storage=1\"><figcaption>Fig. 1</figcaption></figure>\n<table>\n<tr>\n<th style=\"text-align:left;\">a</th>\n<th style=\"text-align:right;\">b</th>\n</tr>\n<tr>\n<td>1<br>2</td>\n<td>3</td>\n</tr>\n</table>\n<pre class=\"language-python\"><code>x = \"$5\"\n</code></pre>\n<ul>\n<li><s>gone</s></li>\n</ul>\n"
+  },
+  {
+    "name": "dangerous",
+    "input": "<p onclick=\"x()\">t<script>alert(1)</script><a href=\"javascript:alert(1)\">j</a><img src=\"data:image/png;base64,AA\" alt=\"z\"></p>",
+    "stored": "<p>t<a>j</a></p>"
+  }
+]

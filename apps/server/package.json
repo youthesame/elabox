@@ -1,0 +1,33 @@
+{
+  "name": "@elabox/server",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "elabox": "./dist/bin.mjs"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./office-worker": "./dist/office-worker.mjs"
+  },
+  "scripts": {
+    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/bin.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\" && esbuild src/officeWorker.ts --bundle --platform=node --format=esm --target=node24 --external:@betteroffice/* --outfile=dist/office-worker.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"",
+    "typecheck": "tsc -p .",
+    "dev": "node src/bin.ts serve"
+  },
+  "dependencies": {
+    "@betteroffice/docx-native": "0.8.0",
+    "@betteroffice/fonts-cjk": "0.6.1",
+    "@betteroffice/pptx-native": "0.8.0",
+    "@elabox/notemd": "workspace:*",
+    "@elabox/protocol": "workspace:*",
+    "saxes": "^6.0.0",
+    "undici": "^8.14.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@elabox/testkit": "workspace:*",
+    "@types/ws": "^8.5.10",
+    "esbuild": "^0.28.2"
+  }
+}

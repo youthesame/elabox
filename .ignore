@@ -1,0 +1,2 @@
+# Exclude bulky archived research HTML/reports from default ripgrep / agent searches
+docs/research/*.html

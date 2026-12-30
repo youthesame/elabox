@@ -1,0 +1,25 @@
+# Deterministic seed for the elabox contract suite (test-only credentials, ephemeral container).
+skip_confirm: true
+generate_random_experiments: false
+generate_random_resources: false
+config:
+  admin_validate: 0
+teams:
+  - name: Contract Lab
+    random_users: 0
+    users:
+      - email: owner@contract.test
+        password: contractOwnerPass1
+        firstname: Owner
+        lastname: Contract
+        is_sysadmin: true
+        api_key: elabox-contract-owner-key
+      - email: peer@contract.test
+        password: contractPeerPass1
+        firstname: Peer
+        lastname: Contract
+        api_key: elabox-contract-peer-key
+    experiments_categories:
+      - name: Synthesis
+    experiments_status:
+      - name: Running

@@ -1,0 +1,23 @@
+{
+  "appId": "io.github.youthesame.elabox",
+  "productName": "elabox",
+  "extraMetadata": { "name": "elabox" },
+  "directories": { "output": "release" },
+  "artifactName": "${productName}-${version}-${arch}.${ext}",
+  "files": [
+    "dist",
+    { "from": "../server/dist", "to": "dist", "filter": ["office-worker.mjs", "bin.mjs"] },
+    "!node_modules/@betteroffice/*-native-!(*-${arch}*)/**"
+  ],
+  "npmRebuild": false,
+  "asarUnpack": ["**/office-worker.mjs", "**/bin.mjs", "node_modules/@betteroffice/**"],
+  "extraResources": [
+    { "from": "../web/dist", "to": "web/dist" },
+    { "from": "../../packages/relay-worker/dist", "to": "relay", "filter": ["worker.js"] },
+    { "from": "bin", "to": "bin" }
+  ],
+  "publish": { "provider": "github", "owner": "youthesame", "repo": "elabox", "releaseType": "prerelease" },
+  "mac": { "target": ["dmg", "zip"], "category": "public.app-category.productivity" },
+  "win": { "target": ["nsis"] },
+  "linux": { "target": ["AppImage"], "category": "Science" }
+}

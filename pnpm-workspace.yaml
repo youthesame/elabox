@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  electron-winstaller: false # only for Squirrel.Windows; the installer is NSIS
+  esbuild: true
+  workerd: true
+overrides:
+  "@napi-rs/canvas": "-" # 30 MB of native code pdf.js only uses under Node

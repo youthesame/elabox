@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+out/
+apps/desktop/release/
+.DS_Store
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+.lake/
+*.tsbuildinfo

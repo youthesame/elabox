@@ -1,0 +1,12 @@
+name = "elabox"
+defaultTargets = ["Elabox", "CheckAxioms", "oracle"]
+
+[[lean_lib]]
+name = "Elabox"
+
+[[lean_lib]]
+name = "CheckAxioms"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"
