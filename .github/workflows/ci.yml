@@ -90,7 +90,7 @@ jobs:
       - if: runner.os != 'Linux'
         run: pnpm vitest run --project desktop
 
-  # Keep macOS on one runner so unit and desktop overlap across cores without paying 10x setup twice.
+  # Keep macOS on one runner to avoid paying 10x setup twice, running unit and desktop sequentially to avoid CPU saturation.
   test-macos:
     needs: changes
     if: needs.changes.outputs.cross_os == 'true'
@@ -100,4 +100,4 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           electron: true
-      - run: pnpm build && pnpm vitest run --project unit --project desktop
+      - run: pnpm build && pnpm vitest run --project unit && pnpm vitest run --project desktop
