@@ -33,6 +33,6 @@ jobs:
         run: |
           # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a pnpm test
+          xvfb-run -a -s "-screen 0 1440x960x24" pnpm test
       - if: runner.os != 'Linux'
         run: pnpm test

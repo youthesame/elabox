@@ -77,7 +77,7 @@ interface Smoke {
   published: { phase: string; entityId: number | null } | null;
 }
 
-/** Boot the desktop app; resolves with its smoke JSON line. Closing stdin quits it. */
+/** Boot the desktop app; resolves with its smoke JSON line. Disconnecting its IPC channel quits it. */
 function launch(ws: string, baseUrl: string, args: string[] = [], env: Record<string, string> = {}) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ELAB_API_KEY: OWNER_KEY, ...env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
@@ -89,17 +89,21 @@ function launch(ws: string, baseUrl: string, args: string[] = [], env: Record<st
     [...(PACKAGED ? [] : [DESKTOP]), "--smoke-test", `--workspace=${ws}`, `--base-url=${baseUrl}`, ...ud, ...args],
     {
       env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
   let stderr = "";
-  p.stderr.on("data", (d) => (stderr += d));
+  p.stderr!.on("data", (d) => (stderr += d));
   const exited = new Promise<number | null>((r) => p.on("exit", (code) => r(code)));
   const smoke = new Promise<Smoke>((ok, ko) => {
     let out = "";
-    p.stdout.on("data", (d) => {
+    p.stdout!.on("data", (d) => {
       out += d;
-      if (out.includes("\n")) ok(JSON.parse(out.slice(0, out.indexOf("\n"))) as Smoke);
+      const line = out
+        .split(/\r?\n/)
+        .slice(0, -1)
+        .find((l) => l.trim().startsWith("{"));
+      if (line) ok(JSON.parse(line) as Smoke);
     });
     void exited.then((code) => ko(new Error(`electron exited (${code}) before the smoke result:\n${stderr}`)));
   });
@@ -110,7 +114,7 @@ function launch(ws: string, baseUrl: string, args: string[] = [], env: Record<st
     smoke,
     stderr: () => stderr,
     quit: () => {
-      p.stdin.end();
+      if (p.connected) p.disconnect();
       return exited;
     },
   };
@@ -386,6 +390,7 @@ async function drive(app: ReturnType<typeof launch>) {
       cdp.addEventListener("message", heard);
       cdp.send(JSON.stringify({ id: n, method, params }));
     });
+  await ask("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 0, mobile: false });
   const run = async (expression: string) =>
     (await ask("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const open = (label: string) =>
@@ -526,15 +531,18 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
   const names = ["w.xyz", "POSCAR", "p.cube", "beta_herringbone.cif"];
   /** Of the cells, both sides as well: a line thinner than a pixel is lost. */
   const whole = () =>
-    vi.waitFor(async () => {
-      for (const [n, name] of names.entries()) {
-        const { free, corner, sides } = await seen(`${tiles}[${n}]`);
-        expect(corner, name).toEqual([255, 255, 255, 255]);
-        expect(free, name).toBeGreaterThan(0.02);
-        expect(free, name).toBeLessThan(0.36);
-        if (n % 2) expect(sides, name).toBeGreaterThan(0.5);
-      }
-    });
+    vi.waitFor(
+      async () => {
+        for (const [n, name] of names.entries()) {
+          const { free, corner, sides } = await seen(`${tiles}[${n}]`);
+          expect(corner, name).toEqual([255, 255, 255, 255]);
+          expect(free, name).toBeGreaterThan(0.02);
+          expect(free, name).toBeLessThan(0.36);
+          if (n % 2) expect(sides, name).toBeGreaterThan(0.5);
+        }
+      },
+      { timeout: 10_000 },
+    );
   await whole();
   const boxes = await run(
     `${tiles}.map((c) => { const [a, b] = [c, c.closest(".rcard-box")].map((e) => e.getBoundingClientRect()); return [Math.abs(b.width - b.height) < 1, Math.abs(a.left - b.left) < 1, Math.abs(a.top - b.top) < 1, Math.abs(a.width - b.width) < 1, Math.abs(a.height - b.height) < 1]; })`,
@@ -564,7 +572,9 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
     [15, 0],
     [30, 0],
   ]);
-  await vi.waitFor(async () => expect((await seen(`${tiles}[0]`)).ratio).toBeLessThan(chain.ratio - 0.5));
+  await vi.waitFor(async () => expect((await seen(`${tiles}[0]`)).ratio).toBeLessThan(chain.ratio - 0.5), {
+    timeout: 10_000,
+  });
   expect(await run(shown)).toBe("p.cube");
   await mouse([]);
   await soon(shown, "w.xyz");

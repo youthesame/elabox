@@ -15,7 +15,7 @@
  * ELAB_API_KEY, then `<userData>/config.json` (API key encrypted with `safeStorage`; never stored in
  * plaintext); what is missing, from a first-run prompt. `--smoke-test` boots
  * everything hidden, checks renderer → `elabox://app/rpc` → server → `net.fetch` → eLabFTW and the SSE
- * stream, prints one JSON line, and quits with 0 once stdin closes (so a test can probe the live socket first).
+ * stream, prints one JSON line, and quits with 0 once its parent disconnects (or stdin closes).
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -315,6 +315,7 @@ function openWindow(remote: boolean): BrowserWindow {
       sandbox: true,
       preload: fileURLToPath(new URL("preload.cjs", import.meta.url)),
       ...(remote && { partition: REMOTE_PARTITION }),
+      ...(smoke && { backgroundThrottling: false }),
     },
   });
   const external = (url: string) => /^https?:/i.test(url) && void shell.openExternal(url);
@@ -628,8 +629,11 @@ async function main() {
       remote ? remoteSmokeJs(smokePublish) : smokeJs(smokePublish),
     )) as object;
     process.stdout.write(`${JSON.stringify({ ok: true, ...renderer, ...backend.report(), pid: process.pid })}\n`);
-    process.stdin.on("end", () => electron.quit());
-    process.stdin.resume();
+    if (process.channel) process.on("disconnect", () => electron.quit());
+    else {
+      process.stdin.on("end", () => electron.quit());
+      process.stdin.resume();
+    }
     return;
   }
 

@@ -443,6 +443,7 @@ export function Molecule({ of, name, large }: { of: AssetRef; name: string; larg
 
   const look = (turn: Quaternion) => {
     if (!loaded || !scene) return;
+    loaded.viewer.resize();
     const extra = cell
       ? corners(cell, effCounts)
       : volume && values
