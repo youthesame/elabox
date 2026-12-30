@@ -62,13 +62,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+        with:
+          electron: true
+          linux-fonts: true
       - run: pnpm build
       - if: runner.os == 'Linux'
-        run: |
-          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
-          xvfb-run -a pnpm vitest run --project desktop
+        run: xvfb-run -a pnpm vitest run --project desktop
       - if: runner.os != 'Linux'
         run: pnpm vitest run --project desktop
 
@@ -78,4 +77,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+        with:
+          electron: true
       - run: pnpm build && pnpm vitest run --project unit --project desktop

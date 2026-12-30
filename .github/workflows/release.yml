@@ -37,12 +37,10 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           lean: true
+          electron: true
+          linux-fonts: true
       - run: pnpm check
-      - run: |
-          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
-          xvfb-run -a pnpm test
+      - run: xvfb-run -a pnpm test
   build:
     needs: draft
     permissions:
@@ -73,6 +71,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           install-args: --cpu=x64 --cpu=arm64 # the native code of both Macs
+          electron: true
+          electron-builder: true
+          linux-fonts: true
       - run: pnpm build
       - name: Package
         run: |
@@ -92,8 +93,6 @@ jobs:
           cp -R apps/desktop/release/${{ matrix.unpacked }} "$RUNNER_TEMP/packaged"
           export ELABOX_APP="$RUNNER_TEMP/packaged/${{ matrix.app }}"
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
             xvfb-run -a pnpm vitest run apps/desktop
           else
             pnpm vitest run apps/desktop
