@@ -1,8 +1,17 @@
 name: Set up
-description: Node, pnpm and the packages, and Lean where it is needed
+description: Node, pnpm and the packages, plus optional Electron, Lean, and Linux font setup
 inputs:
   lean:
     description: Install Lean and restore its build
+    default: "false"
+  electron:
+    description: Cache and install the Electron binary download
+    default: "false"
+  electron-builder:
+    description: Cache electron-builder packaging tools (NSIS, AppImage, 7zip, dmgbuild)
+    default: "false"
+  linux-fonts:
+    description: Configure unprivileged userns and install CJK fonts in the background on Linux
     default: "false"
   install-args:
     description: Further arguments of `pnpm install`
@@ -10,13 +19,41 @@ inputs:
 runs:
   using: composite
   steps:
+    - if: inputs.linux-fonts == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        # Start font install and userns setup before Node/pnpm so apt runs in parallel with dependency setup.
+        (
+          set +e
+          # Chromium's sandbox needs the user namespaces that Ubuntu denies to unknown programs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 &&
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+            sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic
+          status=$?
+          echo "$status" > "$RUNNER_TEMP/apt-status.tmp" && mv "$RUNNER_TEMP/apt-status.tmp" "$RUNNER_TEMP/apt-status"
+        ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
     - uses: pnpm/action-setup@v6
     - uses: actions/setup-node@v7
       with:
         node-version: 24
-        cache: pnpm
+        # Unpacking/saving the pnpm store tarball on Windows is slower than a fresh 5-6s install.
+        cache: ${{ runner.os != 'Windows' && 'pnpm' || '' }}
+    - if: inputs.electron == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/electron' || runner.os == 'Windows' && '~/AppData/Local/electron/Cache' || '~/.cache/electron' }}
+        key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package.json', 'pnpm-lock.yaml') }}
     - run: pnpm install --frozen-lockfile ${{ inputs.install-args }}
       shell: bash
+      env:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.electron != 'true' && '1' || '' }}
+    - if: inputs.electron-builder == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/electron-builder' || runner.os == 'Windows' && '~/AppData/Local/electron-builder/Cache' || '~/.cache/electron-builder' }}
+        key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package.json', 'pnpm-lock.yaml') }}
     - if: inputs.lean == 'true'
       uses: actions/cache@v6
       with:
@@ -30,3 +67,12 @@ runs:
       run: |
         [ -d ~/.elan/bin ] || curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
         (cygpath -w ~/.elan/bin 2>/dev/null || echo ~/.elan/bin) >> "$GITHUB_PATH"
+    - if: inputs.linux-fonts == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        until [ -f "$RUNNER_TEMP/apt-status" ]; do sleep 0.2; done
+        status="$(cat "$RUNNER_TEMP/apt-status")"
+        if [ "$status" != "0" ]; then
+          cat "$RUNNER_TEMP/apt.log"
+          exit "$status"
+        fi
