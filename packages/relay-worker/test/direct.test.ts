@@ -240,15 +240,39 @@ describe("the search on the network", () => {
       u.on("message", (b) => done(JSON.parse(b.toString("utf8"))));
       u.send(JSON.stringify(m), port, "127.0.0.1");
     });
-  /** A free UDP port. */
-  const free = () =>
-    new Promise<number>((ok) => {
-      const u = createSocket("udp4");
-      u.bind(0, () => {
-        const { port } = u.address();
-        u.close(() => ok(port));
-      });
-    });
+  /** A port free on both TCP (IPv4 and dual-stack) and UDP. */
+  const free = async () => {
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const probe = attempt === 0 ? 0 : 20_000 + Math.floor(Math.random() * 40_000);
+      try {
+        const port = await new Promise<number>((ok, ko) => {
+          const v4 = createServer();
+          v4.once("error", ko);
+          v4.listen(probe, "0.0.0.0", () => {
+            const p = (v4.address() as AddressInfo).port;
+            v4.close(() => ok(p));
+          });
+        });
+        await new Promise<void>((ok, ko) => {
+          const srv = createServer();
+          srv.once("error", ko);
+          srv.listen(port, () => srv.close(() => ok()));
+        });
+        await new Promise<void>((ok, ko) => {
+          const u = createSocket("udp4");
+          u.once("error", (err) => {
+            u.close();
+            ko(err);
+          });
+          u.bind(port, () => u.close(() => ok()));
+        });
+        return port;
+      } catch {
+        // retry another port
+      }
+    }
+    throw new Error("no free TCP+UDP port found");
+  };
 
   test("a host answers strangers only while its pairing window is open, and never tells its key to who asks for another", async () => {
     let open = false;
@@ -293,7 +317,7 @@ describe("the search on the network", () => {
     const port = await free();
     await app.call("direct.set", { port });
     await expect(fetch(`http://127.0.0.1:${port}/t/`)).rejects.toThrow();
-    await app.call("direct.set", { enabled: true });
+    expect(await app.call("direct.set", { enabled: true })).toMatchObject({ enabled: true, error: null });
     expect((await fetch(`http://127.0.0.1:${port}/t/`)).status).toBe(404); // loopback is no tailnet
     for (const ip of ipv4s()) expect((await fetch(`http://${ip}:${port}/rpc`, { method: "POST" })).status).toBe(404);
     for (const bad of ["[abc]:41140", "256.0.0.1:41140", "192.168.1.1:65536", "192.168.1.1:0"])

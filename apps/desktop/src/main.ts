@@ -528,7 +528,7 @@ async function main() {
   let installing = false;
   const updater = await createUpdater({
     feed: updateFeed,
-    poll: !smoke || !!updateFeed,
+    poll: !smoke,
     login: proxyLogin(),
     send: (state) => !win.isDestroyed() && win.webContents.send("elabox:update", state),
     async open(file) {

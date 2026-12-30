@@ -247,7 +247,9 @@ export function createDirect(d: DirectDeps) {
 
   async function open() {
     const wanted = state.direct().port;
-    for (let tries = wanted === 0 ? 5 : 1; tries > 0; tries--) {
+    const attempts = wanted === 0 ? 25 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const probePort = wanted === 0 && attempt > 0 ? 20_000 + Math.floor(Math.random() * 40_000) : wanted;
       const srv = createServer({ headersTimeout: DECIDE_MS, requestTimeout: DECIDE_MS }, (req, res) => {
         page(req, res).catch(() => res.destroy());
       });
@@ -261,7 +263,7 @@ export function createDirect(d: DirectDeps) {
         const chosen = await new Promise<number>((ok, ko) => {
           const v4 = createServer();
           v4.once("error", ko);
-          v4.listen(wanted, "0.0.0.0", () => {
+          v4.listen(probePort, "0.0.0.0", () => {
             const p = (v4.address() as AddressInfo).port;
             v4.close(() => ok(p));
           });
@@ -279,7 +281,7 @@ export function createDirect(d: DirectDeps) {
         if (srv.listening) srv.close();
         close();
         error = code === "EADDRINUSE" || code === "EACCES" ? `ポート ${wanted} はほかのアプリが使っています` : message;
-        if (tries === 1) return;
+        if (attempt === attempts - 1) return;
       }
     }
     const alive = new WeakSet<WebSocket>();
@@ -391,8 +393,9 @@ export function createDirect(d: DirectDeps) {
     },
     "direct.invite": async ({ access }: { access: DeviceAccess }) => {
       const { workerUrl, urlKey } = state.relay()!;
-      const addrs = ipv4s().map((ip) => hostPort(ip, port()));
-      if (!addrs.length && !workerUrl) throw new Error("ネットワークに接続していません");
+      const listeningPort = (server?.address() as AddressInfo | null)?.port ?? 0;
+      const addrs = listeningPort > 0 ? ipv4s().map((ip) => hostPort(ip, listeningPort)) : [];
+      if (!addrs.length && !workerUrl) throw new Error(error ?? "ネットワークに接続していません");
       const { token, expiresAt } = sessions.invite(access);
       const code = inviteCode({
         fp: d.hostFp,
