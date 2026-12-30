@@ -326,7 +326,7 @@ async function answer(call: RpcCaller, m: Msg): Promise<unknown> {
       return {
         protocolVersion: typeof p.protocolVersion === "string" ? p.protocolVersion : PROTOCOL_VERSION,
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: "elabox", version: "0.2.0" },
+        serverInfo: { name: "elabox", version: "0.1.0-alpha.1" },
         instructions:
           "Local eLabFTW notes for experiments and resources. Your edits stay local drafts; a human reviews and approves every Publish.",
       };

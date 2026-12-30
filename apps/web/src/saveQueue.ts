@@ -28,8 +28,6 @@ export interface SaveIo {
   onChange: (s: SaveState) => void;
 }
 
-export type SaveQueue = ReturnType<typeof createSaveQueue>;
-
 export function createSaveQueue(io: SaveIo) {
   /** `null` until the note is loaded: nothing can be written before that. */
   let saved: Disk | null = null;

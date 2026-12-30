@@ -1,5 +1,4 @@
-import type { EntityType } from "./ids.ts";
-import type { ElabCatalogEntry, ElabComment, ElabEntity, ElabStep, ElabUpload } from "./elab.ts";
+import type { ElabCatalogEntry, ElabComment, ElabEntity, ElabStep, ElabUpload, EntityType } from "./elab.ts";
 import type { Phase, StepPhase } from "./kernel.ts";
 
 export type NoteStatus =
@@ -685,7 +684,6 @@ export const SOCKET_METHODS = [
   "attachments.list",
   "comments.list",
 ] as const satisfies readonly RpcMethod[];
-export type SocketMethod = (typeof SOCKET_METHODS)[number];
 
 /**
  * Who may call a method from another device, whatever the transport. `read`: every device let in. `operate`: one the
@@ -802,6 +800,5 @@ export const RELAY_EVENTS = [
   "remote.changed",
   "publish.changed",
 ] as const satisfies readonly ServerEvent["type"][];
-export type RelayEventType = (typeof RELAY_EVENTS)[number];
 
 export type { ElabStep };

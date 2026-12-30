@@ -108,7 +108,6 @@ export interface Denied {
   t: "denied";
   reason: string;
 }
-export type HandshakeFrame = Hello | Keys | Prove | Accept | Denied;
 
 const newEph = () => subtle().generateKey({ name: "X25519" }, false, ["deriveBits"]) as unknown as Promise<KeyPair>;
 
