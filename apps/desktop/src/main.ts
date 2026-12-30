@@ -8,8 +8,8 @@
  * Connected to another computer's elabox instead (`remote` in `<userData>/config.json`), it is only that window,
  * straight to the host or over its relay: no App, no SQLite, no Outbox, no socket. Switching between the two restarts it.
  *
- *   elabox [--workspace DIR] [--research-root DIR] [--base-url URL] [--quit-on-close] [--user-data-dir DIR]
- *          [--update-feed URL] [--smoke-test]
+ *   elabox [--workspace=DIR] [--research-root=DIR] [--base-url=URL] [--quit-on-close] [--user-data-dir=DIR]
+ *          [--update-feed=URL] [--smoke-test]
  *
  * The folders come from flags or the user config the CLI reads too; the rest from flags, then ELAB_BASE_URL /
  * ELAB_API_KEY, then `<userData>/config.json` (API key encrypted with `safeStorage`; never stored in
@@ -88,6 +88,13 @@ const { values: opt } = parseArgs({
 });
 const smoke = opt["smoke-test"] === true;
 const smokePublish = opt["smoke-publish"] === true;
+if (smoke) {
+  electron.commandLine.appendSwitch("enable-unsafe-swiftshader");
+  if (process.platform !== "darwin") {
+    electron.commandLine.appendSwitch("use-gl", "angle");
+    electron.commandLine.appendSwitch("use-angle", "swiftshader");
+  }
+}
 if (typeof opt["user-data-dir"] === "string") electron.setPath("userData", resolve(opt["user-data-dir"]));
 const webDir = resolve(
   typeof opt["web-dir"] === "string" ? opt["web-dir"] : fileURLToPath(new URL("../../web/dist", import.meta.url)), // in the packaged app: `Resources/web/dist`

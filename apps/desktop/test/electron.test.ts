@@ -31,7 +31,9 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 /** The CLI as a user runs it: a packaged app has to do with what it brought along, without a Node on the PATH. */
 function cli(...args: string[]) {
   const win = process.platform === "win32";
-  const env: NodeJS.ProcessEnv = { ...process.env, ELAB_API_KEY: "", ELABOX_ELECTRON: PACKAGED ? "" : ELECTRON };
+  const env: NodeJS.ProcessEnv = { ...process.env, ELAB_API_KEY: "" };
+  if (PACKAGED) delete env.ELABOX_ELECTRON;
+  else env.ELABOX_ELECTRON = ELECTRON;
   if (PACKAGED && !win) env.PATH = "/usr/bin:/bin";
   const file = join(RESOURCES ?? DESKTOP, "bin", win ? "elabox.cmd" : "elabox");
   return spawnSync(win ? `"${file}"` : file, args, { encoding: "utf8", env, shell: win }); // a .cmd starts only in a shell
@@ -79,19 +81,12 @@ interface Smoke {
 function launch(ws: string, baseUrl: string, args: string[] = [], env: Record<string, string> = {}) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ELAB_API_KEY: OWNER_KEY, ...env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
+  const ud = args.some((a) => a.startsWith("--user-data-dir="))
+    ? []
+    : [`--user-data-dir=${mkdtempSync(join(tmpdir(), "elabox-ud-"))}`];
   const p = spawn(
     PACKAGED ?? ELECTRON,
-    [
-      ...(PACKAGED ? [] : [DESKTOP]),
-      "--smoke-test",
-      "--workspace",
-      ws,
-      "--base-url",
-      baseUrl,
-      "--user-data-dir",
-      mkdtempSync(join(tmpdir(), "elabox-ud-")),
-      ...args,
-    ],
+    [...(PACKAGED ? [] : [DESKTOP]), "--smoke-test", `--workspace=${ws}`, `--base-url=${baseUrl}`, ...ud, ...args],
     {
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
@@ -182,7 +177,7 @@ describe("desktop shell (real Electron)", () => {
     const remote = `http://127.0.0.1:9/s/${"k".repeat(22)}/#${"f".repeat(43)}`;
     writeFileSync(join(ud, "config.json"), JSON.stringify({ remote, baseUrl: "https://kept.example" }));
     const ws = join(ud, "never-made");
-    const app = launch(ws, elab.url, ["--user-data-dir", ud]);
+    const app = launch(ws, elab.url, [`--user-data-dir=${ud}`]);
     const s = await app.smoke;
     expect(s).toMatchObject({ ok: true, origin: "elabox://app", rendered: true, tcp: null, socketPath: null });
     expect(s).toMatchObject({
@@ -219,7 +214,7 @@ describe("desktop shell (real Electron)", () => {
       const to = { ...parseTarget(code)!, addrs: [`127.0.0.1:${port}`] };
       const ud = mkdtempSync(join(tmpdir(), "elabox-ud-"));
       writeFileSync(join(ud, "config.json"), JSON.stringify({ remote: inviteCode(to) }));
-      const app = launch(join(ud, "never-made"), elab.url, ["--user-data-dir", ud, "--smoke-publish"]);
+      const app = launch(join(ud, "never-made"), elab.url, [`--user-data-dir=${ud}`, "--smoke-publish"]);
       const s = await app.smoke;
       expect(s).toMatchObject({ ok: true, origin: "elabox://app", tcp: null, socketPath: null });
       expect(s.bridge).toEqual({ has: CLIENT_BRIDGE, remote: to });
@@ -300,10 +295,12 @@ describe("desktop shell (real Electron)", () => {
   test("no update comes from a feed that is neither HTTPS nor this computer, and none stops the app", async () => {
     const elab = await fake();
     for (const feed of ["not a url", "http://feed.example/"]) {
-      const app = launch(workspace({}), elab.url, ["--remote-debugging-port=0", "--update-feed", feed]);
+      const app = launch(workspace({}), elab.url, ["--remote-debugging-port=0", `--update-feed=${feed}`]);
       expect(await app.smoke).toMatchObject({ ok: true });
       const { run } = await drive(app);
-      expect(await run(`elaboxDesktop.update.get().then((s) => s.enabled)`)).toBe(!!PACKAGED); // then from GitHub
+      expect(await run(`elaboxDesktop.update.get().then((s) => s.enabled)`)).toBe(
+        Boolean(PACKAGED && (process.platform !== "linux" || process.env.APPIMAGE)),
+      ); // then from GitHub
       expect(await app.quit()).toBe(0);
     }
   });
@@ -770,7 +767,7 @@ test("a new version is found, downloaded, checked against its SHA-512 and opened
   const app = launch(
     workspace({ "n.md": "x\n" }),
     elab.url,
-    ["--remote-debugging-port=0", "--update-feed", `http://127.0.0.1:${(feed.address() as AddressInfo).port}`],
+    ["--remote-debugging-port=0", `--update-feed=http://127.0.0.1:${(feed.address() as AddressInfo).port}`],
     { HOME: home, CFFIXED_USER_HOME: home },
   );
   await app.smoke;
@@ -873,7 +870,7 @@ test("Chromium's transport leaves a redirect where it is told to, and gives up o
   });
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const p = spawn(ELECTRON, [dir, "--user-data-dir", join(dir, "ud")], { env, stdio: ["ignore", "pipe", "pipe"] });
+  const p = spawn(ELECTRON, [dir, `--user-data-dir=${join(dir, "ud")}`], { env, stdio: ["ignore", "pipe", "pipe"] });
   cleanups.push(() => void p.kill());
   let out = "";
   p.stdout.on("data", (d) => (out += d));

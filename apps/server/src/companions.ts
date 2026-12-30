@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, posix } from "node:path";
 import type { CompanionApp, ExternalAppId } from "@elabox/protocol";
 
 const SECRET_ENV = /^(ELAB_|ELECTRON_RUN_AS_NODE$)/i;
@@ -77,8 +77,8 @@ interface AppDef {
 function macApp(names: string[], env: Required<CompanionEnv>): string | null {
   if (env.platform !== "darwin") return null;
   for (const name of names) {
-    for (const dir of ["/Applications", join(env.home, "Applications")]) {
-      const p = join(dir, `${name}.app`);
+    for (const dir of ["/Applications", posix.join(env.home, "Applications")]) {
+      const p = posix.join(dir, `${name}.app`);
       if (env.exists(p)) return p;
     }
   }

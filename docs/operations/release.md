@@ -51,7 +51,7 @@ To sign and notarize, set the repository secrets `CSC_LINK`, `CSC_KEY_PASSWORD`,
 - Downloads are checked against the SHA-512 in the manifest, including those of `DiskImageUpdater`.
 - Installing happens only when the user asks, never at an ordinary quit. The open note is saved and the server closed before the installer starts. If the installer does not start, the app quits all the same.
 - A background check never opens the proxy's password dialog.
-- `--update-feed URL` reads a folder of release files instead of GitHub, over HTTPS or loopback only. The tests use it. An unpackaged app also accepts `ELABOX_UPDATE_FEED`.
+- `--update-feed=URL` reads a folder of release files instead of GitHub, over HTTPS or loopback only. The tests use it. An unpackaged app also accepts `ELABOX_UPDATE_FEED`.
 
 ## Publish a release
 

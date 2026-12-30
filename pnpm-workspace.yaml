@@ -3,6 +3,7 @@ packages:
   - packages/*
 minimumReleaseAge: 1440
 allowBuilds:
+  electron: true
   electron-winstaller: false # only for Squirrel.Windows; the installer is NSIS
   esbuild: true
   workerd: true

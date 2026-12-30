@@ -50,7 +50,7 @@ async function start() {
   const env = await setup({ "a.md": "# A\n" });
   const listening = await listen(env.app, {
     webDir: join(env.root, "no-web"),
-    socketPath: join(env.root, DATA_DIR, "rpc.sock"),
+    socketPath: resolveSocketPath(env.root),
   });
   stop = async () => {
     await listening.close();
@@ -128,7 +128,7 @@ describe("local RPC listeners", () => {
 
   test("UDS is mode 0600 and needs no token", async () => {
     const { server } = await start();
-    expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
     const r = await req({ socketPath: server.socketPath, path: "/rpc", method: "POST", body: rpc("notes.list", {}) });
     expect(JSON.parse(r.body).ok).toBe(true);
   });
@@ -334,17 +334,21 @@ describe("workspace directory + drag-and-drop upload", () => {
 describe("RPC socket path (macOS sun_path is 104 bytes)", () => {
   test("a short workspace keeps its socket in .elabox; a >140-char workspace gets a 0600 socket in a private 0700 temp directory", async () => {
     const short = tempWorkspace();
-    expect(resolveSocketPath(short)).toBe(join(short, DATA_DIR, "rpc.sock"));
-
     const deep = join(tempWorkspace(), "深い階層".repeat(8), "w".repeat(120));
     mkdirSync(deep, { recursive: true });
     expect(deep.length).toBeGreaterThan(140);
     const socketPath = resolveSocketPath(deep);
-    expect(Buffer.byteLength(socketPath)).toBeLessThan(104);
-    expect(socketPath.startsWith(tmpdir())).toBe(true);
     expect(resolveSocketPath(deep)).toBe(socketPath); // stable across restarts
     expect(resolveSocketPath(`${deep}2`)).not.toBe(socketPath); // distinct per workspace
-    expect(statSync(dirname(socketPath)).mode & 0o777).toBe(0o700);
+    if (process.platform === "win32") {
+      expect(resolveSocketPath(short)).toMatch(/^\\\\\.\\pipe\\elabox-[0-9a-f]{16}$/);
+      expect(socketPath).toMatch(/^\\\\\.\\pipe\\elabox-[0-9a-f]{16}$/);
+    } else {
+      expect(resolveSocketPath(short)).toBe(join(short, DATA_DIR, "rpc.sock"));
+      expect(Buffer.byteLength(socketPath)).toBeLessThan(104);
+      expect(socketPath.startsWith(tmpdir())).toBe(true);
+      expect(statSync(dirname(socketPath)).mode & 0o777).toBe(0o700);
+    }
 
     const env = await setup();
     const app = await createApp({ notesDir: deep, baseUrl: env.fake.url, apiKey: OWNER_KEY, ...nodeNet });
@@ -355,7 +359,7 @@ describe("RPC socket path (macOS sun_path is 104 bytes)", () => {
       env.app.close();
       await env.fake.stop();
     };
-    expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
     const r = await req({ socketPath: server.socketPath, path: "/rpc", method: "POST", body: rpc("notes.list", {}) });
     expect(JSON.parse(r.body)).toEqual({ ok: true, result: [] });
   });
@@ -363,7 +367,8 @@ describe("RPC socket path (macOS sun_path is 104 bytes)", () => {
   test("concurrent listen() calls on the same socketPath serialize atomically without unlinking the winner's socket", async () => {
     const a = await setup();
     const b = await setup();
-    const sharedSock = join(tempWorkspace(), "shared-rpc.sock");
+    const sharedSock =
+      process.platform === "win32" ? resolveSocketPath(tempWorkspace()) : join(tempWorkspace(), "shared-rpc.sock");
     const results = await Promise.allSettled([
       listen(a.app, { webDir: join(a.root, "no-web"), socketPath: sharedSock, tcp: false }),
       listen(b.app, { webDir: join(b.root, "no-web"), socketPath: sharedSock, tcp: false }),

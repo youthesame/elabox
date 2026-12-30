@@ -99,7 +99,7 @@ describe("socket-only listener and the in-process Fetch handler", () => {
     const server = await daemon(e);
     expect([server.url, server.loginUrl]).toEqual([null, null]);
     expect(tcpListeners()).toBe(before);
-    expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(server.socketPath).mode & 0o777).toBe(0o600);
     expect((await (await attach(server.socketPath))!("notes.list", {})).map((n) => n.path)).toEqual(["a.md"]);
 
     const h = server.handleFetch;
@@ -135,11 +135,14 @@ describe("socket-only listener and the in-process Fetch handler", () => {
       /already serves/,
     );
 
-    const stale = join(e.root, ".elabox", "stale.sock");
-    linkSync(server.socketPath, stale); // a second name for the socket outlives the listener, like a crash leftover
+    let stale = server.socketPath;
+    if (process.platform !== "win32") {
+      stale = join(e.root, ".elabox", "stale.sock");
+      linkSync(server.socketPath, stale); // a second name for the socket outlives the listener, like a crash leftover
+    }
     await server.close();
-    expect(existsSync(stale)).toBe(true);
-    expect(await attach(stale)).toBeNull(); // ECONNREFUSED
+    if (process.platform !== "win32") expect(existsSync(stale)).toBe(true);
+    expect(await attach(stale)).toBeNull(); // ECONNREFUSED on a stale Unix socket; ENOENT on a closed named pipe
     expect(await attach(join(e.root, "missing.sock"))).toBeNull(); // ENOENT
     const next = await listen(e.app, { webDir: e.root, socketPath: stale, tcp: false });
     cleanups.push(() => next.close());
