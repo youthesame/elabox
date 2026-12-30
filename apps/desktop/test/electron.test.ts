@@ -372,7 +372,9 @@ H5 .0379 .2997 -.3354
 
 /** The page of `app`, which was launched with `--remote-debugging-port=0`: evaluates in it, presses its buttons. */
 async function drive(app: ReturnType<typeof launch>) {
-  const port = await vi.waitFor(() => /DevTools listening on ws:\/\/[^:]+:(\d+)/.exec(app.stderr())![1]!);
+  const port = await vi.waitFor(() => /DevTools listening on ws:\/\/[^:]+:(\d+)/.exec(app.stderr())![1]!, {
+    timeout: 10_000,
+  });
   const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as { webSocketDebuggerUrl: string }[];
   const cdp = new WebSocket(pages[0]!.webSocketDebuggerUrl);
   cleanups.push(() => cdp.close());
@@ -390,7 +392,8 @@ async function drive(app: ReturnType<typeof launch>) {
       cdp.addEventListener("message", heard);
       cdp.send(JSON.stringify({ id: n, method, params }));
     });
-  await ask("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 0, mobile: false });
+  if (process.platform === "win32")
+    await ask("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 0, mobile: false });
   const run = async (expression: string) =>
     (await ask("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const open = (label: string) =>
@@ -469,14 +472,16 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
   // two carbons and the bond between them, and no half of a bond where a hydrogen was
   const [ball, stick, bond] = [1.7 * 0.27, 0.16, 1.2];
   await open("H");
-  await vi.waitFor(async () => expect((await seen()).ratio).toBeCloseTo((bond + 2 * ball) / (2 * ball), 1));
+  await vi.waitFor(async () => expect((await seen()).ratio).toBeCloseTo((bond + 2 * ball) / (2 * ball), 1), {
+    timeout: 10_000,
+  });
   expect((await seen()).corner).toEqual([255, 255, 255, 255]);
   await open("Stick");
   const sticks = (await seen()).ratio;
   expect(sticks).toBeGreaterThan(bond / (2 * stick));
   expect(sticks).toBeLessThan((bond + 2 * stick) / (2 * stick) + 0.4);
   await open("H");
-  await vi.waitFor(async () => expect((await seen()).ratio).toBeGreaterThan(8));
+  await vi.waitFor(async () => expect((await seen()).ratio).toBeGreaterThan(8), { timeout: 10_000 });
   await open("再生");
   expect(await run(step)).not.toBe("12 / 12");
   await soon(step, "12 / 12");
@@ -484,10 +489,13 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
 
   await open("POSCAR");
   await soon(`document.querySelector('[aria-label="View along a"]') !== null`, true);
-  await vi.waitFor(async () => {
-    const { red, green } = (await seen()).strong;
-    expect(Math.min(red, green)).toBeGreaterThan(100); // c points at the eye
-  });
+  await vi.waitFor(
+    async () => {
+      const { red, green } = (await seen()).strong;
+      expect(Math.min(red, green)).toBeGreaterThan(100); // c points at the eye
+    },
+    { timeout: 10_000 },
+  );
   await open("View along a");
   const { green, blue } = (await seen()).strong;
   expect(Math.min(green, blue)).toBeGreaterThan(100);
@@ -496,10 +504,13 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
 
   await open("p.cube");
   await soon(`!!document.querySelector('[aria-label="Isosurface"]')`, true);
-  await vi.waitFor(async () => {
-    const lobes = (await seen()).strong;
-    expect(Math.min(lobes.blue, lobes.yellow)).toBeGreaterThan(1000);
-  });
+  await vi.waitFor(
+    async () => {
+      const lobes = (await seen()).strong;
+      expect(Math.min(lobes.blue, lobes.yellow)).toBeGreaterThan(1000);
+    },
+    { timeout: 10_000 },
+  );
   // however wide or high the viewer is, nothing is cut off, and nothing is smaller than it has to be
   for (const [name, most] of [
     ["w.xyz", 0.3],

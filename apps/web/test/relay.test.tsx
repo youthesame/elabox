@@ -465,14 +465,15 @@ async function simulatedHost(handlers: Partial<Record<RpcMethod, (p: never) => u
           channel = v.channel;
           return;
         }
-        const req = await channel.open<{ id: number; method: RpcMethod; params: never }>(frame);
+        const ch = channel;
+        const req = await ch.open<{ id: number; method: RpcMethod; params: never }>(frame);
         calls.push({ method: req.method, params: req.params });
         const h = handlers[req.method];
-        push({
-          d: await channel.seal(
-            h ? { id: req.id, ok: true, result: await h(req.params) } : { id: req.id, ok: false, error: "read-only" },
-          ),
-        });
+        const res = h
+          ? { id: req.id, ok: true, result: await h(req.params) }
+          : { id: req.id, ok: false, error: "read-only" };
+        if (sock !== this || channel !== ch) return;
+        push({ d: await ch.seal(res) });
       })();
     }
     close() {
