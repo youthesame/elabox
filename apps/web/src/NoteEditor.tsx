@@ -1,4 +1,4 @@
-import { useEditor, useEditorState, EditorContent, type JSONContent } from "@tiptap/react";
+import { useEditor, useEditorState, EditorContent } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState as DocState, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -27,7 +27,6 @@ import {
 } from "@elabox/notemd";
 import type { EntityType, NoteMeta, NoteSummary, RpcResult, UiSelection } from "@elabox/protocol";
 import { BookmarksCtx, bookmarks } from "./Bookmark.tsx";
-import { NoteBookings } from "./Bookings.tsx";
 import { copyText } from "./compat.ts";
 import { lcs } from "./diff.ts";
 import {
@@ -40,7 +39,18 @@ import {
 } from "./editor/agentEdit.ts";
 import { load, remember, serialize, type Loaded } from "./editor/convert.ts";
 import { bookmarksKey, extensions, type FigureRequest, type MathRequest, type Mention } from "./editor/extensions.ts";
+import {
+  alone,
+  figureNode,
+  freshFigurePos,
+  insertBlocks,
+  insertRichPaths,
+  pastedName,
+  replaceFigureImage,
+  trackPosition,
+} from "./editor/figures.ts";
 import { BubbleMenu, FigurePopover, LinkPopover, MathPopover, selectionAnchor } from "./editor/Popovers.tsx";
+import { useSelectionReport } from "./editor/selection.ts";
 import { TableHandles } from "./editor/TableHandles.tsx";
 import { openInElab } from "./EntryPane.tsx";
 import {
@@ -53,13 +63,11 @@ import {
   isResearch,
   joinPath,
   relPath,
-  relRef,
 } from "./files.ts";
 import { FreshBar, type Known } from "./FreshBar.tsx";
 import {
   attentionText,
   draftName,
-  noteLinks,
   noteTitle,
   rawVisibility,
   sameTarget,
@@ -70,12 +78,11 @@ import {
   type Target,
 } from "./library.ts";
 import { dismissPeek, linkTarget, peekOn, peekTarget } from "./PeekCard.tsx";
-import { escapeHtml } from "./preview.ts";
 import { openPreview } from "./Previews.tsx";
 import type { EditorApi, EditorState } from "./review.ts";
 import { assetSrc, importFile, onServerEvent, rpc, uploadAsset } from "./rpc.ts";
 import { createSaveQueue, type SaveIo, type SaveState, type SaveStatus } from "./saveQueue.ts";
-import { Attachments, Backlinks, Comments, EntryPicker, Links, Steps, copyPath } from "./Sections.tsx";
+import { NoteSections, copyPath } from "./Sections.tsx";
 import { Meta, Title } from "./SheetHead.tsx";
 import { Icon, MenuItem, PopButton, isIme, openForm, toast, useAccess, usePersisted, type Anchor } from "./ui.tsx";
 import { plural, tr, trError, useLocale, type Words } from "./i18n.ts";
@@ -135,26 +142,6 @@ function pastePaper(state: DocState, text: string): Transaction | null {
 
 const hasFiles = (e: DragEvent | globalThis.DragEvent) =>
   !!e.dataTransfer && (e.dataTransfer.types.includes("Files") || e.dataTransfer.types.includes(DRAG_PATH));
-
-const MAX_SEL_TEXT = 8 * 1024;
-const MAX_SEL_BLOCK = 16 * 1024;
-const SEL_DEBOUNCE_MS = 80;
-
-const UTF8 = new TextEncoder();
-
-function truncateUtf8(s: string, maxBytes: number): { value: string; truncated: boolean } {
-  const { read } = UTF8.encodeInto(s, new Uint8Array(maxBytes));
-  return read === s.length ? { value: s, truncated: false } : { value: s.slice(0, read), truncated: true };
-}
-
-/** Clipboard images arrive as `image.png`; give them a name that says when they were pasted. */
-function pastedName(f: File): File {
-  if (!/^image\.\w+$/.test(f.name)) return f;
-  const t = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
-  return new File([f], `pasted-${t.slice(0, 8)}-${t.slice(8)}${f.name.slice(f.name.lastIndexOf("."))}`, {
-    type: f.type,
-  });
-}
 
 /** Lines that differ between the file and the editor. */
 function SourceDiff({ disk, mine }: { disk: string; mine: string }) {
@@ -347,6 +334,16 @@ export function NoteEditor({
   const base = useRef<Base>({ front: "", loaded: null });
   const [mode, setMode] = useState<"rich" | "raw">("rich");
   const [raw, setRaw] = useState("");
+  const modeRef = useRef(mode);
+  const rawRef = useRef(raw);
+  const showMode = useCallback((next: "rich" | "raw") => {
+    modeRef.current = next;
+    setMode(next);
+  }, []);
+  const showRaw = useCallback((next: string) => {
+    rawRef.current = next;
+    setRaw(next);
+  }, []);
   const [front, setFront] = useState("");
   const [summary, setSummary] = useState<NoteSummary | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -361,17 +358,12 @@ export function NoteEditor({
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
   readyRef.current = ready && missing === null;
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
-  const rawRef = useRef(raw);
-  rawRef.current = raw;
   const rawEl = useRef<HTMLTextAreaElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const addStepRef = useRef<(() => void) | null>(null);
   const before = useRef<Before | null>(null);
   /** The disk is about to change on the user's own request: load it without calling it an outside edit. */
   const quiet = useRef(false);
-  const [asked, setAsked] = useState<{ steps?: boolean; comment?: boolean }>({});
-  const [empty, setEmpty] = useState({ steps: true, files: true, comments: true });
   const pendingRawRestore = useRef<{ scrollTop: number; start: number; end: number } | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -380,8 +372,6 @@ export function NoteEditor({
       mountedRef.current = false;
     };
   }, []);
-  const onSelRef = useRef(onSelection);
-  onSelRef.current = onSelection;
   const source = mode === "raw" ? raw : front;
   const parsed = useMemo(() => parseFrontmatter(source), [source]);
   const meta = parsed.meta;
@@ -481,12 +471,10 @@ export function NoteEditor({
       }
 
       base.current = { front: "", loaded: null };
-      setRaw(text);
-      rawRef.current = text;
+      showRaw(text);
       const rich = loadRich(text);
       const nextMode = !rich ? "raw" : wasReload && wasRaw ? "raw" : "rich";
-      setMode(nextMode);
-      modeRef.current = nextMode;
+      showMode(nextMode);
 
       if (!wasReload) return;
       if (nextMode === "rich" && rich) {
@@ -524,7 +512,7 @@ export function NoteEditor({
         };
       }
     },
-    [editor, loadRich, current, replaceFront],
+    [editor, loadRich, current, replaceFront, showRaw, showMode],
   );
 
   useLayoutEffect(() => {
@@ -572,73 +560,14 @@ export function NoteEditor({
     };
   }, [editor, path, q, tries]);
 
-  const computeSelection = useCallback((): UiSelection | null => {
-    if (!readyRef.current) return null;
-    if (modeRef.current === "raw") {
-      const el = rawEl.current;
-      if (!el) return null;
-      const from = Math.min(el.selectionStart ?? 0, el.selectionEnd ?? 0);
-      const to = Math.max(el.selectionStart ?? 0, el.selectionEnd ?? 0);
-      if (from === to) return null;
-      const full = el.value;
-      const t = truncateUtf8(full.slice(from, to), MAX_SEL_TEXT);
-      const fromLine = full.slice(0, from).split("\n").length;
-      const toLine = full.slice(0, Math.max(from, to - 1)).split("\n").length;
-      return { text: t.value, truncated: t.truncated, fromLine, toLine };
-    }
-    if (editor.isDestroyed) return null;
-    const { from, to, empty } = editor.state.selection;
-    if (empty) return null;
-    const t = truncateUtf8(editor.state.doc.textBetween(from, to, "\n\n"), MAX_SEL_TEXT);
-    const overlapping: PMNode[] = [];
-    editor.state.doc.forEach((child, offset) => {
-      const start = offset;
-      const end = offset + child.nodeSize;
-      if (end > from && start < to) overlapping.push(child);
-    });
-    let blockMarkdown: string | undefined;
-    let blockTruncated: boolean | undefined;
-    if (overlapping.length > 0 && base.current.loaded) {
-      const subDoc = editor.schema.node("doc", null, overlapping);
-      const md = serialize(base.current.loaded, subDoc).replace(/^\n+|\n+$/g, "");
-      const b = truncateUtf8(md, MAX_SEL_BLOCK);
-      blockMarkdown = b.value;
-      blockTruncated = b.truncated;
-    }
-    return {
-      text: t.value,
-      truncated: t.truncated,
-      ...(blockMarkdown !== undefined && { blockMarkdown, blockTruncated }),
-    };
-  }, [editor]);
-
-  const selTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const scheduleSelection = useCallback(() => {
-    clearTimeout(selTimer.current);
-    selTimer.current = setTimeout(() => {
-      onSelRef.current?.(computeSelection());
-    }, SEL_DEBOUNCE_MS);
-  }, [computeSelection]);
-
-  useEffect(() => {
-    editor.on("selectionUpdate", scheduleSelection);
-    editor.on("update", scheduleSelection);
-    const onDocSel = () => {
-      if (modeRef.current === "raw") scheduleSelection();
-    };
-    document.addEventListener("selectionchange", onDocSel);
-    return () => {
-      clearTimeout(selTimer.current);
-      editor.off("selectionUpdate", scheduleSelection);
-      editor.off("update", scheduleSelection);
-      document.removeEventListener("selectionchange", onDocSel);
-      onSelRef.current?.(null);
-    };
-  }, [editor, scheduleSelection]);
-
-  useEffect(() => {
-    scheduleSelection();
-  }, [mode, ready, missing, scheduleSelection]);
+  const reportSelection = useSelectionReport({
+    editor,
+    mode,
+    active: ready && missing === null,
+    rawEl,
+    loaded: () => base.current.loaded,
+    onSelection,
+  });
 
   useEffect(() => {
     onState(ready && missing === null ? { sha256: save.sha256, dirty: save.dirty, status: save.status, mode } : null);
@@ -684,19 +613,15 @@ export function NoteEditor({
   const toggleMode = (): boolean => {
     setPop(null);
     docEpoch.current++;
-    if (mode === "rich") {
-      const text = current();
-      setRaw(text);
-      rawRef.current = text;
-      setMode("raw");
-      modeRef.current = "raw";
+    if (modeRef.current === "rich") {
+      showRaw(current());
+      showMode("raw");
     } else {
       // re-anchor byte preservation on the raw text; when it did not change, the document and its undo history stay
       const { front, loaded } = base.current;
       const same = loaded && front + serialize(loaded, editor.state.doc) === rawRef.current;
       if (!same && !loadRich(rawRef.current)) return false;
-      setMode("rich");
-      modeRef.current = "rich";
+      showMode("rich");
     }
     return true;
   };
@@ -705,10 +630,8 @@ export function NoteEditor({
   const restore = (text: string) => {
     if (editor.isDestroyed) return;
     if (modeRef.current === "raw" || !loadRich(text, false)) {
-      setRaw(text);
-      rawRef.current = text;
-      setMode("raw");
-      modeRef.current = "raw";
+      showRaw(text);
+      showMode("raw");
     }
     q.touch();
   };
@@ -732,7 +655,9 @@ export function NoteEditor({
       rememberDoc(editor.state.doc, loaded);
       const next = load(body, editor.schema);
       const doc = editor.schema.nodeFromJSON(next.doc);
-      alone(() => editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content)));
+      alone(editor, () =>
+        editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content)),
+      );
       remember(next, editor.state.doc);
       rememberDoc(editor.state.doc, next);
       base.current = { ...base.current, loaded: next };
@@ -758,8 +683,7 @@ export function NoteEditor({
    */
   const patchMeta = (patch: NoteMeta) => {
     if (modeRef.current === "raw") {
-      rawRef.current = setMeta(rawRef.current, patch);
-      setRaw(rawRef.current);
+      showRaw(setMeta(rawRef.current, patch));
       return q.touch();
     }
     const next = setMeta(base.current.front, patch);
@@ -836,50 +760,12 @@ export function NoteEditor({
   const nodeAnchor = (pos: number): Anchor =>
     (editor.view.nodeDOM(pos) as HTMLElement | null)?.getBoundingClientRect() ?? selectionAnchor(editor);
 
-  /** Insert block nodes at a block boundary: in place of an empty paragraph, else after the block at `pos`. */
-  const insertBlocks = (nodes: JSONContent[], pos = editor.state.selection.from) => {
-    const $p = editor.state.doc.resolve(Math.min(pos, editor.state.doc.content.size));
-    if ($p.depth === 0) return editor.chain().focus().insertContentAt($p.pos, nodes).run();
-    const top = $p.node(1);
-    const blank = top.type.name === "paragraph" && top.childCount === 0;
-    return editor
-      .chain()
-      .focus()
-      .insertContentAt(blank ? { from: $p.before(1), to: $p.after(1) } : $p.after(1), nodes)
-      .run();
-  };
-
   const insertPaths = (paths: string[], pos?: number) => {
     if (modeRef.current !== "rich" && !toggleMode())
       return toast(
         tr("この Markdown には表示のまま挿入できません", "Nothing inserted: this note can only be edited as Markdown"),
       );
-    const link = (p: string): JSONContent => ({
-      type: "text",
-      text: baseName(p),
-      marks: [{ type: "link", attrs: { href: relRef(noteDir, p) } }],
-    });
-    const at = Math.min(pos ?? editor.state.selection.from, editor.state.doc.content.size);
-    const parent = editor.state.doc.resolve(at).parent;
-    if (paths.every((p) => !IMAGE_RE.test(p)) && parent.isTextblock && !parent.type.spec.code) {
-      editor
-        .chain()
-        .focus()
-        .insertContentAt(
-          at,
-          paths.flatMap((p, i) => (i ? [{ type: "text", text: " " }, link(p)] : [link(p)])),
-        )
-        .run();
-      return;
-    }
-    insertBlocks(
-      paths.map((p) =>
-        IMAGE_RE.test(p)
-          ? { type: "figure", attrs: { src: relRef(noteDir, p), width: null, caption: "" } }
-          : { type: "paragraph", content: [link(p)] },
-      ),
-      at,
-    );
+    insertRichPaths(editor, noteDir, paths, pos);
   };
 
   /** Reference workspace files where they are: images in the text, everything else under 添付, unless said otherwise. */
@@ -915,43 +801,8 @@ export function NoteEditor({
     }
   };
 
-  /** Make `change` one step of the undo history, whatever is typed right before and after it. */
-  const alone = (change: () => void) => {
-    editor.view.dispatch(closeHistory(editor.state.tr));
-    change();
-    editor.view.dispatch(closeHistory(editor.state.tr));
-  };
-
-  /** Show another image in a figure, with its caption and width. The text may change until the image is there. */
-  const replaceFigure = async ({ pos, src }: Pick<FigureRequest, "pos" | "src">, image: Promise<string | null>) => {
-    let at = pos;
-    let gone = false;
-    const follow = ({ transaction }: { transaction: Transaction }) => {
-      const m = transaction.mapping.mapResult(at, 1);
-      if (m.deleted) gone = true;
-      at = m.pos;
-    };
-    editor.on("transaction", follow);
-    try {
-      const path = await image;
-      if (path === null || editor.isDestroyed) return;
-      const figure = !gone && at >= 0 && at < editor.state.doc.content.size ? editor.state.doc.nodeAt(at) : null;
-      if (
-        readOnlyRef.current ||
-        modeRef.current !== "rich" ||
-        figure?.type.name !== "figure" ||
-        figure.attrs.src !== src
-      )
-        return toast(
-          tr("図が変わっていたため、置き換えませんでした", "The figure has changed, so it was not replaced"),
-        );
-      alone(() => editor.view.dispatch(editor.state.tr.setNodeAttribute(at, "src", relRef(noteDir, path))));
-    } catch (e) {
-      toast((e as Error).message);
-    } finally {
-      editor.off("transaction", follow);
-    }
-  };
+  const replaceFigure = (at: Pick<FigureRequest, "pos" | "src">, image: Promise<string | null>) =>
+    replaceFigureImage(editor, noteDir, at, image, () => !readOnlyRef.current && modeRef.current === "rich");
   const uploadFigure = async (at: Pick<FigureRequest, "pos" | "src">, image: File) => {
     setBusy(tr("取り込んでいます", "Importing"));
     try {
@@ -962,16 +813,10 @@ export function NoteEditor({
   };
 
   /** Put a new result where it belongs: a figure after the last one from its folder, or at the end. */
-  const placeFresh = (file: string) => {
-    let at = editor.state.doc.content.size;
-    editor.state.doc.forEach((n, offset) => {
-      if (n.type.name === "figure" && dirName(resolveRef(noteDir, String(n.attrs.src))) === dirName(file))
-        at = offset + n.nodeSize;
-    });
-    alone(() => place([file], undefined, at));
-  };
+  const placeFresh = (file: string) =>
+    alone(editor, () => place([file], undefined, freshFigurePos(editor, noteDir, file)));
 
-  const insertFigure = async (image: File, { file, name }: FileTarget) => {
+  const insertFigure = async (image: File, target: FileTarget) => {
     const held = () => editor.isDestroyed || readOnlyRef.current || !readyRef.current || hiddenRef.current;
     if (held()) return;
     if (modeRef.current !== "rich" && !toggleMode())
@@ -979,11 +824,7 @@ export function NoteEditor({
         tr("この Markdown には表示のまま挿入できません", "Nothing inserted: this note can only be edited as Markdown"),
       );
     const epoch = docEpoch.current;
-    let at = editor.state.selection.to;
-    const follow = ({ transaction }: { transaction: Transaction }) => {
-      at = transaction.mapping.map(at, 1);
-    };
-    editor.on("transaction", follow);
+    const tracked = trackPosition(editor, editor.state.selection.to);
     setBusy(tr("取り込んでいます", "Importing"));
     try {
       const { path: png } = await uploadAsset(joinPath(noteDir, "assets"), image, image.name);
@@ -994,12 +835,10 @@ export function NoteEditor({
             "The note has changed, so the figure was not inserted",
           ),
         );
-      const from = "path" in file ? relRef(noteDir, file.path) : "id" in file ? `${file.entityType}/${file.id}` : "";
-      const caption = `<a href="${escapeHtml(from)}">${escapeHtml(name)}</a>`;
-      alone(() => insertBlocks([{ type: "figure", attrs: { src: relRef(noteDir, png), width: null, caption } }], at));
+      alone(editor, () => insertBlocks(editor, [figureNode(noteDir, png, target)], tracked.pos));
       toast(tr("図をノートに挿入しました", "Figure inserted into the note"));
     } finally {
-      editor.off("transaction", follow);
+      tracked.stop();
       setBusy(null);
     }
   };
@@ -1021,7 +860,7 @@ export function NoteEditor({
       const c = editor.chain().setNodeSelection(req.pos);
       (tex ? c.updateAttributes(type, { tex }) : c.deleteSelection()).focus().run();
     } else if (tex) {
-      if (req.block) insertBlocks([{ type, attrs: { tex } }]);
+      if (req.block) insertBlocks(editor, [{ type, attrs: { tex } }]);
       else editor.chain().focus().insertContent({ type, attrs: { tex } }).run();
     } else editor.commands.focus();
     setPop(null);
@@ -1086,7 +925,7 @@ export function NoteEditor({
       if (!readOnly) void addFiles(f, pos);
     },
     step: () => {
-      if (!readOnly) setAsked((a) => ({ ...a, steps: true }));
+      if (!readOnly) addStepRef.current?.();
     },
     browse: onFiles,
     mentions: (q) => mentions(q).filter((m) => m.href !== own),
@@ -1195,16 +1034,19 @@ export function NoteEditor({
   const files = (meta.attachments ?? []).map((a) => joinPath(noteDir, a));
   const mine = new Set([...files, ...inText.flatMap((l) => fileOf(l) ?? [])].map((f) => f.normalize("NFC")));
   const explicit = meta.links ?? [];
-  const links = noteLinks(
-    explicit,
-    inText.filter((l) => !sameTarget(entryRef(l), entity)),
-    entries,
-  );
-  const day = meta.date ?? date;
-  const bookables = links.flatMap(({ target }) => {
-    const i = entries.find((e) => sameTarget(e.entity, target));
-    return i?.bookable ? [{ id: i.entity!.id, title: i.title, ...i.bookable }] : [];
-  });
+  const detach = (file: string) => {
+    const had = meta.attachments ?? [];
+    const removed = had.filter((a) => joinPath(noteDir, a) === file);
+    patchMeta({ attachments: had.filter((a) => joinPath(noteDir, a) !== file) });
+    toast(tr(`${baseName(file)} を添付から外しました`, `Removed ${baseName(file)} from the attachments`), {
+      label: tr("元に戻す", "Undo"),
+      run: () => {
+        const cur = latestMeta().attachments ?? [];
+        const add = removed.filter(() => !cur.some((a) => joinPath(noteDir, a) === file));
+        if (add.length) patchMeta({ attachments: [...cur, ...add] });
+      },
+    });
+  };
   const unlink = ({ target, title }: LinkRow) => {
     const removed = explicit.filter((l) => sameTarget(entryRef(l), target));
     patchMeta({ links: explicit.filter((l) => !sameTarget(entryRef(l), target)) });
@@ -1217,26 +1059,6 @@ export function NoteEditor({
       },
     });
   };
-  const linkAdder = (className: string | undefined, label: string, face: ReactNode) => (
-    <PopButton
-      className={className}
-      label={label}
-      panel="pick"
-      content={(close) => (
-        <EntryPicker
-          entries={entries.filter(
-            (i) => !sameTarget(i.entity, entity) && !explicit.some((l) => sameTarget(entryRef(l), i.entity)),
-          )}
-          onPick={(ref) => {
-            close();
-            patchMeta({ links: [...explicit, `${ref.entityType}/${ref.id}`] });
-          }}
-        />
-      )}
-    >
-      {face}
-    </PopButton>
-  );
   const pinLinks = async () => {
     if (!(await q.flush()))
       return toast(tr("ノートを保存できないため、中止しました", "Stopped, because the note cannot be saved"));
@@ -1454,97 +1276,26 @@ export function NoteEditor({
               />
             )}
           </div>
-          <div className="secs">
-            <Steps
-              path={path}
-              adding={asked.steps === true}
-              onChange={onStepsChange}
-              onEmpty={(steps) => setEmpty((p) => (p.steps === steps ? p : { ...p, steps }))}
-            />
-            <Attachments
-              onOpen={onOpen}
-              path={path}
-              sha256={save.sha256}
-              files={files}
-              entity={entity}
-              onAdd={readOnly ? undefined : onFiles}
-              onEmpty={(files) => setEmpty((p) => (p.files === files ? p : { ...p, files }))}
-              onDetach={
-                readOnly
-                  ? undefined
-                  : (file) => {
-                      const had = meta.attachments ?? [];
-                      const removed = had.filter((a) => joinPath(noteDir, a) === file);
-                      patchMeta({ attachments: had.filter((a) => joinPath(noteDir, a) !== file) });
-                      toast(
-                        tr(`${baseName(file)} を添付から外しました`, `Removed ${baseName(file)} from the attachments`),
-                        {
-                          label: tr("元に戻す", "Undo"),
-                          run: () => {
-                            const cur = latestMeta().attachments ?? [];
-                            const add = removed.filter(() => !cur.some((a) => joinPath(noteDir, a) === file));
-                            if (add.length) patchMeta({ attachments: [...cur, ...add] });
-                          },
-                        },
-                      );
-                    }
-              }
-            />
-            <Links
-              links={links}
-              action={readOnly ? undefined : linkAdder("ib", tr("リンクを追加", "Add link"), <Icon name="plus" />)}
-              onOpen={onOpen}
-              onRemove={readOnly ? undefined : unlink}
-            />
-            {day && bookables.length > 0 && (
-              <NoteBookings
-                items={bookables}
-                date={day}
-                experiment={entity?.entityType === "experiments" ? entity.id : null}
-                session={session}
-                onOpen={onOpen}
-              />
-            )}
-            {entity && <Backlinks entry={entity} notes={notes} onOpen={onOpen} />}
-            {entity && (
-              <Comments
-                of={{ path }}
-                focus={asked.comment}
-                onEmpty={(comments) => setEmpty((p) => (p.comments === comments ? p : { ...p, comments }))}
-              />
-            )}
-            {!readOnly && (
-              <div className="adders">
-                {empty.steps && !asked.steps && (
-                  <button type="button" onClick={() => setAsked({ ...asked, steps: true })}>
-                    <Icon name="plus" />
-                    {tr("手順", "Step")}
-                  </button>
-                )}
-                {empty.files && (
-                  <button type="button" onClick={onFiles}>
-                    <Icon name="plus" />
-                    {tr("添付", "Attachment")}
-                  </button>
-                )}
-                {!links.length &&
-                  linkAdder(
-                    undefined,
-                    tr("リンクを追加", "Add link"),
-                    <>
-                      <Icon name="plus" />
-                      {tr("リンク", "Link")}
-                    </>,
-                  )}
-                {entity && empty.comments && !asked.comment && (
-                  <button type="button" onClick={() => setAsked({ ...asked, comment: true })}>
-                    <Icon name="plus" />
-                    {tr("コメント", "Comment")}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <NoteSections
+            path={path}
+            sha256={save.sha256}
+            files={files}
+            entity={entity}
+            explicitLinks={explicit}
+            textRefs={inText}
+            entries={entries}
+            notes={notes}
+            date={meta.date ?? date}
+            session={session}
+            readOnly={readOnly}
+            addStepRef={addStepRef}
+            onOpen={onOpen}
+            onFiles={onFiles}
+            onDetach={detach}
+            onAddLink={(ref) => patchMeta({ links: [...explicit, `${ref.entityType}/${ref.id}`] })}
+            onRemoveLink={unlink}
+            onStepsChange={onStepsChange}
+          />
         </article>
       </div>
       {mode === "raw" && (
@@ -1555,11 +1306,10 @@ export function NoteEditor({
           spellCheck={false}
           value={raw}
           aria-label="Markdown"
-          onSelect={scheduleSelection}
+          onSelect={reportSelection}
           onChange={(e) => {
             if (readOnly) return;
-            setRaw(e.target.value);
-            rawRef.current = e.target.value;
+            showRaw(e.target.value);
             q.touch();
           }}
         />

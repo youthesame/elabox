@@ -16,7 +16,6 @@ import {
   draftName,
   entryLinks,
   levelName,
-  noteLinks,
   noteTitle,
   rawVisibility,
   remoteKey,
@@ -26,7 +25,7 @@ import {
 import { HtmlBody, type OpenLink } from "./HtmlBody.tsx";
 import { escapeHtml } from "./preview.ts";
 import { MAX_IMAGE, onServerEvent, rpc, urlOfRef } from "./rpc.ts";
-import { Attachments, Backlinks, Comments, Links, RemoteFiles, StepList, Steps } from "./Sections.tsx";
+import { Comments, Links, NoteSections, RemoteFiles, StepList } from "./Sections.tsx";
 import { Meta } from "./SheetHead.tsx";
 import { Icon, IconButton, MenuItem, PopButton, toast, useAccess, useRefresh } from "./ui.tsx";
 import { dot, tr, trError } from "./i18n.ts";
@@ -312,23 +311,22 @@ export function NotePane({
             {error && <p className="error">{trError(error)}</p>}
             {note && <HtmlBody html={html} title={meta.title ?? path} onOpen={onOpen} />}
           </div>
-          <div className="secs">
-            {note && sections && (
-              <>
-                <Steps path={path} readOnly />
-                <Attachments
-                  path={path}
-                  sha256={note.sha256}
-                  files={(meta.attachments ?? []).map((a) => joinPath(dirName(path), a))}
-                  entity={entity}
-                  onOpen={onOpen}
-                />
-                <Links links={noteLinks(meta.links ?? [], compiled?.refs ?? [], entries)} onOpen={onOpen} />
-                {entity && <Backlinks entry={entity} notes={notes} onOpen={onOpen} />}
-                {entity && <Comments of={{ path }} readOnly />}
-              </>
-            )}
-          </div>
+          {note && sections ? (
+            <NoteSections
+              path={path}
+              sha256={note.sha256}
+              files={(meta.attachments ?? []).map((a) => joinPath(dirName(path), a))}
+              entity={entity}
+              explicitLinks={meta.links ?? []}
+              textRefs={compiled?.refs ?? []}
+              entries={entries}
+              notes={notes}
+              readOnly
+              onOpen={onOpen}
+            />
+          ) : (
+            <div className="secs" />
+          )}
         </article>
       </div>
     </>

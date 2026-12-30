@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -7,7 +8,9 @@ import {
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { entryRef } from "@elabox/notemd";
 import {
   limiter,
   type AssetRef,
@@ -17,9 +20,11 @@ import {
   type NoteSummary,
   type RemoteView,
   type RpcParams,
+  type RpcResult,
   type ServerEvent,
   type StepView,
 } from "@elabox/protocol";
+import { NoteBookings } from "./Bookings.tsx";
 import { useCards } from "./cards.ts";
 import { copyText } from "./compat.ts";
 import { CSV_RE, IMAGE_RE, RESEARCH, baseName, fmtSize, isResearch, kindOf, structureFormat } from "./files.ts";
@@ -28,6 +33,7 @@ import {
   fileAt,
   itemIcon,
   matches,
+  noteLinks,
   remoteKey,
   sameTarget,
   shortDate,
@@ -46,7 +52,7 @@ import { dismissPeek, peekOn } from "./PeekCard.tsx";
 import { AssetImage } from "./Previews.tsx";
 import { StatusDot } from "./rows.tsx";
 import { MAX_THUMB, downloadAsset, onServerEvent, rpc } from "./rpc.ts";
-import { Icon, IconButton, MenuItem, isEnter, toast, useAccess, useRefresh } from "./ui.tsx";
+import { Icon, IconButton, MenuItem, PopButton, isEnter, toast, useAccess, useRefresh } from "./ui.tsx";
 import { dot, tr, trError, trKind, trPeek, type Words } from "./i18n.ts";
 
 const CommentTimeline = ({ comments }: { comments: ElabComment[] }) => (
@@ -60,7 +66,7 @@ const CommentTimeline = ({ comments }: { comments: ElabComment[] }) => (
   </ol>
 );
 
-export const Section = ({
+export function Section({
   className = "",
   title,
   count,
@@ -73,17 +79,19 @@ export const Section = ({
   /** At the end of the heading. */
   action?: ReactNode;
   children: ReactNode;
-}) => (
-  <section className={`sec ${className}`}>
-    <h3>
-      <span className="el">{title}</span>
-      {count && <span className="num">{count}</span>}
-      <span className="sp" />
-      {action}
-    </h3>
-    {children}
-  </section>
-);
+}) {
+  return (
+    <section className={`sec ${className}`}>
+      <h3>
+        <span className="el">{title}</span>
+        {count && <span className="num">{count}</span>}
+        <span className="sp" />
+        {action}
+      </h3>
+      {children}
+    </section>
+  );
+}
 
 export type RailView = "list" | "card";
 /** How everything beside the text lists its files and links, and the records known by name. */
@@ -754,5 +762,176 @@ export function Comments({
       )}
       {error && <p className="error">{trError(error)}</p>}
     </Section>
+  );
+}
+
+/** Sections under a note: steps, attachments, links, bookings, backlinks, comments, and adders when editable. */
+export function NoteSections({
+  path,
+  sha256,
+  files,
+  entity,
+  explicitLinks,
+  textRefs,
+  entries,
+  notes,
+  date,
+  session = null,
+  readOnly = false,
+  addStepRef,
+  onOpen,
+  onFiles,
+  onDetach,
+  onAddLink,
+  onRemoveLink,
+  onStepsChange,
+}: {
+  path: string;
+  sha256: string;
+  files: string[];
+  entity: RemoteRef | null;
+  explicitLinks: string[];
+  textRefs: string[];
+  entries: Item[];
+  notes: NoteSummary[];
+  /** Day for showing linked resource bookings; omit when bookings are not shown. */
+  date?: string;
+  session?: RpcResult<"session.info"> | null;
+  readOnly?: boolean;
+  /** Imperative trigger for the editor's `/step` command to open the Steps adder. */
+  addStepRef?: RefObject<(() => void) | null>;
+  onOpen: (t: Target) => void;
+  onFiles?: () => void;
+  onDetach?: (file: string) => void;
+  onAddLink?: (ref: RemoteRef) => void;
+  onRemoveLink?: (l: LinkRow) => void;
+  onStepsChange?: () => void;
+}) {
+  const [asked, setAsked] = useState<{ steps?: boolean; comment?: boolean }>({});
+  const [empty, setEmpty] = useState({ steps: true, files: true, comments: true });
+  useEffect(() => {
+    if (!addStepRef) return;
+    addStepRef.current = () => setAsked((a) => ({ ...a, steps: true }));
+    return () => {
+      addStepRef.current = null;
+    };
+  }, [addStepRef]);
+  const onEmptySteps = useCallback((steps: boolean) => setEmpty((p) => (p.steps === steps ? p : { ...p, steps })), []);
+  const onEmptyFiles = useCallback((files: boolean) => setEmpty((p) => (p.files === files ? p : { ...p, files })), []);
+  const onEmptyComments = useCallback(
+    (comments: boolean) => setEmpty((p) => (p.comments === comments ? p : { ...p, comments })),
+    [],
+  );
+
+  const links = noteLinks(
+    explicitLinks,
+    textRefs.filter((l) => !sameTarget(entryRef(l), entity)),
+    entries,
+  );
+  const bookables = date
+    ? links.flatMap(({ target }) => {
+        const i = entries.find((e) => sameTarget(e.entity, target));
+        return i?.bookable ? [{ id: i.entity!.id, title: i.title, ...i.bookable }] : [];
+      })
+    : [];
+  const linkAdder = (className: string | undefined, label: string, face: ReactNode) => (
+    <PopButton
+      className={className}
+      label={label}
+      panel="pick"
+      content={(close) => (
+        <EntryPicker
+          entries={entries.filter(
+            (i) => !sameTarget(i.entity, entity) && !explicitLinks.some((l) => sameTarget(entryRef(l), i.entity)),
+          )}
+          onPick={(ref) => {
+            close();
+            onAddLink?.(ref);
+          }}
+        />
+      )}
+    >
+      {face}
+    </PopButton>
+  );
+
+  return (
+    <div className="secs">
+      <Steps
+        path={path}
+        readOnly={readOnly}
+        adding={!readOnly && asked.steps === true}
+        onChange={onStepsChange}
+        onEmpty={readOnly ? undefined : onEmptySteps}
+      />
+      <Attachments
+        onOpen={onOpen}
+        path={path}
+        sha256={sha256}
+        files={files}
+        entity={entity}
+        onAdd={readOnly ? undefined : onFiles}
+        onEmpty={readOnly ? undefined : onEmptyFiles}
+        onDetach={readOnly ? undefined : onDetach}
+      />
+      <Links
+        links={links}
+        action={
+          readOnly || !onAddLink ? undefined : linkAdder("ib", tr("リンクを追加", "Add link"), <Icon name="plus" />)
+        }
+        onOpen={onOpen}
+        onRemove={readOnly ? undefined : onRemoveLink}
+      />
+      {date && bookables.length > 0 && (
+        <NoteBookings
+          items={bookables}
+          date={date}
+          experiment={entity?.entityType === "experiments" ? entity.id : null}
+          session={session}
+          onOpen={onOpen}
+        />
+      )}
+      {entity && <Backlinks entry={entity} notes={notes} onOpen={onOpen} />}
+      {entity && (
+        <Comments
+          of={{ path }}
+          readOnly={readOnly}
+          focus={!readOnly && asked.comment}
+          onEmpty={readOnly ? undefined : onEmptyComments}
+        />
+      )}
+      {!readOnly && (
+        <div className="adders">
+          {empty.steps && !asked.steps && (
+            <button type="button" onClick={() => setAsked((a) => ({ ...a, steps: true }))}>
+              <Icon name="plus" />
+              {tr("手順", "Step")}
+            </button>
+          )}
+          {empty.files && onFiles && (
+            <button type="button" onClick={onFiles}>
+              <Icon name="plus" />
+              {tr("添付", "Attachment")}
+            </button>
+          )}
+          {!links.length &&
+            onAddLink &&
+            linkAdder(
+              undefined,
+              tr("リンクを追加", "Add link"),
+              <>
+                <Icon name="plus" />
+                {tr("リンク", "Link")}
+              </>,
+            )}
+          {entity && empty.comments && !asked.comment && (
+            <button type="button" onClick={() => setAsked((a) => ({ ...a, comment: true }))}>
+              <Icon name="plus" />
+              {tr("コメント", "Comment")}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
