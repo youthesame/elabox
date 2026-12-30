@@ -14,7 +14,23 @@ export default defineConfig({
           name: "unit",
           environment: "node",
           include: ["{apps,packages}/*/test/**/*.test.ts", "test/**/*.test.ts"],
-          exclude: ["apps/web/**", "**/*.live.test.ts", "**/node_modules/**"],
+          exclude: ["apps/web/**", "apps/desktop/**", "**/*.diff.test.ts", "**/*.live.test.ts", "**/node_modules/**"],
+          testTimeout: 60_000,
+        },
+      },
+      {
+        test: {
+          name: "desktop",
+          environment: "node",
+          include: ["apps/desktop/test/**/*.test.ts"],
+          testTimeout: 60_000,
+        },
+      },
+      {
+        test: {
+          name: "lean",
+          environment: "node",
+          include: ["{apps,packages}/*/test/**/*.diff.test.ts"],
           testTimeout: 60_000,
         },
       },
