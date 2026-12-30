@@ -9,6 +9,22 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      lean: ${{ steps.detect.outputs.lean }}
+      cross_os: ${{ steps.detect.outputs.cross_os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: detect
+        run: node .github/scripts/ci-changes.ts
+
   check:
     runs-on: ubuntu-latest
     steps:
@@ -19,6 +35,8 @@ jobs:
 
   # Only this job restores the ~800 MB Lean toolchain cache and runs proofs + differential oracle tests.
   lean:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -29,6 +47,8 @@ jobs:
 
   # Pure jsdom browser tests (arch.test.ts enforces zero Node/OS imports), so Linux covers all platforms.
   test-web:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -37,16 +57,13 @@ jobs:
 
   # Split Node/workerd unit tests from Electron E2E, and shard Windows unit tests across 2 runners.
   test-unit:
+    needs: changes
+    # arch.test.ts scans spec/lean for `sorry` and `axiom`
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.lean == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            shard: ""
-          - os: windows-latest
-            shard: --shard=1/2
-          - os: windows-latest
-            shard: --shard=2/2
+        include: ${{ fromJSON(needs.changes.outputs.cross_os == 'true' && '[{"os":"ubuntu-latest","shard":""},{"os":"windows-latest","shard":"--shard=1/2"},{"os":"windows-latest","shard":"--shard=2/2"}]' || '[{"os":"ubuntu-latest","shard":""}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -54,10 +71,12 @@ jobs:
       - run: pnpm build && pnpm vitest run --project unit ${{ matrix.shard }}
 
   test-desktop:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.cross_os == 'true' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -73,6 +92,8 @@ jobs:
 
   # Keep macOS on one runner so unit and desktop overlap across cores without paying 10x setup twice.
   test-macos:
+    needs: changes
+    if: needs.changes.outputs.cross_os == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
