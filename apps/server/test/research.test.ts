@@ -233,7 +233,7 @@ describe("research figures in published notes", () => {
     const all = { "none.md": [], "one.md": ["p"], "two.md": ["p", "q"] };
     expect(await folders()).toEqual(all);
     const note = { path: "two.md", sha256: "", dirty: false, status: "saved", mode: "rich", selection: null } as const;
-    await app.call("ui.report", { viewId: "v", visible: true, focused: true, note, remote: null });
+    await app.call("ui.report", { viewId: "v", seq: 1, visible: true, focused: true, note, remote: null });
     expect(await app.call("ui.here", {})).toMatchObject({ folders: ["p", "q"], researchRoot: lab });
 
     await publish("two.md");

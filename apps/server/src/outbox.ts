@@ -1,9 +1,17 @@
 import { readMeta, renderTemplate } from "@elabox/notemd";
-import type { Approval, Effect, ElabEntity, ElabStep, KEvent, Remote } from "@elabox/protocol";
+import {
+  permsOf,
+  type Approval,
+  type Effect,
+  type ElabEntity,
+  type ElabStep,
+  type KEvent,
+  type Remote,
+} from "@elabox/protocol";
 import { ElabClient, LostResponse } from "./elab.ts";
 import { step } from "./kernel.ts";
 import type { BaseSnapshot, BindingRow, IndexStore, LocalSlotSnap, StateStore } from "./store.ts";
-import { contentFp, fingerprint, permsOf, snapshot } from "./util.ts";
+import { contentFp, fingerprint, snapshot } from "./util.ts";
 
 interface Outcome {
   ev: KEvent;
@@ -40,21 +48,27 @@ export class Outbox {
     this.onChange = onChange;
   }
 
+  private enqueue(bindingId: number, fn: () => Promise<void>): Promise<void> {
+    const prev = this.running.get(bindingId) ?? Promise.resolve();
+    const next = prev.then(fn);
+    const tail = next
+      .catch(() => {})
+      .finally(() => {
+        if (this.running.get(bindingId) === tail) this.running.delete(bindingId);
+      });
+    this.running.set(bindingId, tail);
+    return next;
+  }
+
   /**
    * Feed an event to a binding's kernel and execute the resulting effects until quiescent. `check` runs when the
    * event's turn comes: a throw drops it.
    */
   dispatch(bindingId: number, ev: KEvent, check?: (b: BindingRow) => void): Promise<void> {
-    const prev = this.running.get(bindingId) ?? Promise.resolve();
-    const next = prev.then(() => {
+    return this.enqueue(bindingId, () => {
       check?.(this.state.bindingById(bindingId));
       return this.processQueue(bindingId, [{ ev }]);
     });
-    this.running.set(
-      bindingId,
-      next.catch(() => {}),
-    );
-    return next;
   }
 
   /**
@@ -64,16 +78,15 @@ export class Outbox {
   approve(
     bindingId: number,
     commitApproval: (b: BindingRow) => Approval,
-    underLock: <T>(fn: () => T) => Promise<T> = async (fn) => fn(),
+    underLock: <T>(fn: () => T) => Promise<T>,
   ): Promise<void> {
-    const prev = this.running.get(bindingId) ?? Promise.resolve();
     let ackOk!: () => void;
     let ackErr!: (e: unknown) => void;
     const ack = new Promise<void>((res, rej) => {
       ackOk = res;
       ackErr = rej;
     });
-    const next = prev.then(async () => {
+    void this.enqueue(bindingId, async () => {
       let effects: Effect[];
       try {
         effects = await underLock(() =>
@@ -96,10 +109,6 @@ export class Outbox {
       this.notify(bindingId);
       await this.runEffects(bindingId, effects);
     });
-    this.running.set(
-      bindingId,
-      next.catch(() => {}),
-    );
     return ack;
   }
 
@@ -114,8 +123,7 @@ export class Outbox {
     rewrite?: (e: ElabEntity) => Promise<{ source: string; localSlots: LocalSlotSnap[] }>,
     check?: (b: BindingRow) => void,
   ): Promise<void> {
-    const prev = this.running.get(bindingId) ?? Promise.resolve();
-    const next = prev.then(async () => {
+    return this.enqueue(bindingId, async () => {
       const b = this.state.bindingById(bindingId);
       check?.(b);
       if (b.kernel.job?.phase === "running") throw new Error("cannot adopt while a publish job is running");
@@ -137,11 +145,6 @@ export class Outbox {
       this.notify(bindingId);
       await this.runEffects(bindingId, effects);
     });
-    this.running.set(
-      bindingId,
-      next.catch(() => {}),
-    );
-    return next;
   }
 
   /** Crash recovery at startup: scoped to current (baseUrl, scope) bindings only. */
@@ -218,11 +221,8 @@ export class Outbox {
       const j = b.kernel.job;
       // the first observation of a new entity must see its Steps to judge `pristine`
       const needSteps = !!j && (j.expectFp === null || j.approval.steps.length > 0 || j.approval.stepGoals.length > 0);
-      const rawSteps: ElabStep[] = Array.isArray(e.steps)
-        ? e.steps
-        : needSteps
-          ? ((await c.request("GET", `${t}/${eff.getEntity.entityId}/steps`)).json as ElabStep[])
-          : [];
+      if (needSteps && !Array.isArray(e.steps)) throw new Error("entity response omitted steps");
+      const rawSteps = Array.isArray(e.steps) ? e.steps : [];
       const remote: Remote = {
         locked: e.locked === 1,
         fp: fingerprint(e),
@@ -357,11 +357,9 @@ export class Outbox {
     }
     if ("getStep" in eff) {
       const { entityId, stepId } = eff.getStep;
-      const [entity, stepsRes] = await Promise.all([c.entity(t, entityId), c.request("GET", `${t}/${entityId}/steps`)]);
-      const allSteps = stepsRes.json as ElabStep[];
+      const entity = await c.entity(t, entityId);
       this.index.putEntity(t, entity);
-      this.index.putSteps(t, entityId, allSteps);
-      const s = allSteps.find((x) => x.id === stepId);
+      const s = (entity.steps ?? []).find((x) => x.id === stepId);
       if (!s) return { ev: { stepReadFailed: { stepId } } };
       return {
         ev: {

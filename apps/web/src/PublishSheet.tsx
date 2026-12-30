@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { AttachmentPlanRow, Booking, FieldDiff, PublishReview, PublishStatus, RpcResult } from "@elabox/protocol";
+import {
+  hasSharedTargets,
+  type AttachmentPlanRow,
+  type Booking,
+  type FieldDiff,
+  type PublishReview,
+  type PublishStatus,
+  type RpcResult,
+} from "@elabox/protocol";
 import { bookingsOf, isLoose, linkBooking, spanText, useBookings } from "./bookings.ts";
 import { randomUuid } from "./compat.ts";
 import { runs, textChanges, type Change, type Op } from "./diff.ts";
 import { openInElab } from "./EntryPane.tsx";
 import { IMAGE_RE } from "./files.ts";
-import { hasSharedTargets, levelName, shortDate, visibilityText, type Item, type RemoteRef } from "./library.ts";
+import { levelName, shortDate, visibilityText, type Item, type RemoteRef } from "./library.ts";
 import { AssetImage } from "./Previews.tsx";
 import type { EditorApi, Review } from "./review.ts";
 import { Disconnected, MAX_THUMB, rpc } from "./rpc.ts";

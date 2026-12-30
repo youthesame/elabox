@@ -397,7 +397,7 @@ describe("hardened scope, conflict, Steps, duplicate, and offline cache invarian
     expect(v1.pending).toBe(false); // checkbox not stuck disabled
 
     // Failed step GET enters readFailed with pending=false
-    void fake.hold((m, p) => m === "GET" && p.endsWith("/steps"), { processed: false, drop: true });
+    void fake.hold((m, p) => m === "GET" && p.endsWith(`/experiments/${id}`), { processed: false, drop: true });
     await app.outbox.dispatch(app.binding(NOTE)!.id, { stepDesire: { stepId: s1.id, body: s1.body, finished: true } });
     expect(app.binding(NOTE)!.kernel.steps.find((x) => x.stepId === s1.id)?.phase).toBe("readFailed");
   });

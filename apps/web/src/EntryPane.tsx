@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { extraFields, type NoteSummary, type RemoteSummary, type RemoteView, type RpcResult } from "@elabox/protocol";
+import {
+  extraFields,
+  hasSharedTargets,
+  type NoteSummary,
+  type RemoteSummary,
+  type RemoteView,
+  type RpcResult,
+} from "@elabox/protocol";
 import { compile, joinPath, parseFrontmatter, splitFrontmatter } from "@elabox/notemd";
 import { ItemBookings } from "./Bookings.tsx";
 import { dirName } from "./files.ts";
@@ -8,7 +15,6 @@ import {
   backlinks,
   draftName,
   entryLinks,
-  hasSharedTargets,
   levelName,
   noteLinks,
   noteTitle,

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
+import { limiter } from "@elabox/protocol";
 import type { TailnetVerdict } from "./sessions.ts";
 import type { TailscalePin } from "./store.ts";
 
@@ -26,34 +27,27 @@ function cliPath(): string {
 }
 
 export function tailscaleCli(): TailscaleRunner {
-  let running = 0;
-  const waiting: (() => void)[] = [];
-  return async (args) => {
-    if (running >= MAX_CONCURRENT) await new Promise<void>((r) => waiting.push(r));
-    else running++;
-    try {
-      return await new Promise<string>((ok, ko) =>
-        execFile(
-          cliPath(),
-          args,
-          {
-            timeout: TIMEOUT_MS,
-            maxBuffer: 32 * 1024 * 1024,
-            windowsHide: true,
-            env: { ...process.env, ELAB_API_KEY: undefined, TAILSCALE_BE_CLI: "1" },
-          },
-          (e, stdout) => {
-            if (!e) ok(stdout);
-            else ko(e.code === "ENOENT" ? new NoTailscale("tailscale is not installed") : e);
-          },
+  const limit = limiter(MAX_CONCURRENT);
+  return (args) =>
+    limit(
+      () =>
+        new Promise<string>((ok, ko) =>
+          execFile(
+            cliPath(),
+            args,
+            {
+              timeout: TIMEOUT_MS,
+              maxBuffer: 32 * 1024 * 1024,
+              windowsHide: true,
+              env: { ...process.env, ELAB_API_KEY: undefined, TAILSCALE_BE_CLI: "1" },
+            },
+            (e, stdout) => {
+              if (!e) ok(stdout);
+              else ko(e.code === "ENOENT" ? new NoTailscale("tailscale is not installed") : e);
+            },
+          ),
         ),
-      );
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
-    }
-  };
+    );
 }
 
 export interface TailscalePeer {

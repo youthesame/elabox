@@ -13,10 +13,10 @@
     "fmt": "oxfmt \"**/*.{ts,tsx,js,css,json,md}\"",
     "lint": "oxlint",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present typecheck",
-    "check": "pnpm run fmt --check && pnpm run lint && pnpm run typecheck && pnpm lean:check",
+    "check:static": "pnpm run fmt --check && pnpm run lint && pnpm run typecheck",
+    "check": "pnpm check:static && pnpm lean:build",
     "test": "pnpm lean:build && pnpm build && vitest run",
     "lean:build": "cd spec/lean && lake build",
-    "lean:check": "pnpm lean:build",
     "contract": "packages/testkit/contract/elab-container.sh run vitest run --project contract-live",
     "dev": "pnpm --filter @elabox/server dev",
     "desktop": "pnpm --filter @elabox/desktop start"
@@ -29,6 +29,7 @@
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
   }
 }

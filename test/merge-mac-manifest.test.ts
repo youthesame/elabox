@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parse } from "../packages/notemd/node_modules/yaml/dist/index.js";
+import { parse } from "yaml";
 import { mergeMacManifests } from "../.github/scripts/merge-mac-manifest.ts";
 
 const X64 = `version: 0.1.0-alpha.1

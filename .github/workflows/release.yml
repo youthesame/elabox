@@ -39,7 +39,7 @@ jobs:
           lean: true
           electron: true
           linux-fonts: true
-      - run: pnpm check
+      - run: pnpm check:static
       - run: xvfb-run -a pnpm test
   build:
     needs: draft
