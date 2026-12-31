@@ -5,6 +5,7 @@ import type {
   EntityType,
   ExternalAppId,
   RemoteSummary,
+  RemoteView,
   ServerEvent,
   UiReportParams,
   UiSelection,
@@ -20,6 +21,7 @@ import { FilesSheet } from "./FilesSheet.tsx";
 import { FilePane, PreviewHost } from "./FileView.tsx";
 import { HistoryPane } from "./HistoryPane.tsx";
 import {
+  backlinks,
   buildLibrary,
   itemIcon,
   matches,
@@ -195,6 +197,9 @@ export function App() {
   const [over, setOver] = useState(false);
   /** The overview is there instead of the main sheet. */
   const [wide, setWide] = useState(false);
+  /** Filter the list to entries and notes linking to this target. */
+  const [linkedTo, setLinkedTo] = useState<RemoteRef | null>(null);
+  const [query, setQuery] = useState("");
   const [place, setPlace] = usePersisted<Place>("elabox.place", "own");
   const [sheet, setSheet] = useState<"files" | "publish" | "settings" | null>(null);
   /** The files sheet is open to choose the image of a figure: who waits for it. */
@@ -241,7 +246,17 @@ export function App() {
     if (host) rpc("companion.status", {}).then(setCompanion, () => {});
   }, [host]);
   const [railView, setRailView] = usePersisted<RailView>("elabox.railView", "list");
-  const rail = useMemo(() => ({ view: railView, setView: setRailView, items }), [railView, setRailView, items]);
+  const onShowBacklinks = useCallback((to: RemoteRef) => {
+    setQuery("");
+    setLinkedTo(to);
+    setWide(true);
+    setOver(false);
+    setSheet(null);
+  }, []);
+  const rail = useMemo(
+    () => ({ view: railView, setView: setRailView, items, onShowBacklinks }),
+    [railView, setRailView, items, onShowBacklinks],
+  );
   const [cardLinks, setCardLinks] = usePersisted("elabox.bookmarks", true);
   const [openApp, setOpenApp] = usePersisted<ExternalAppId>("elabox.openWith", "t3");
   const [recentFolders, setRecentFolders] = usePersisted<string[]>("elabox.folders", []);
@@ -517,6 +532,29 @@ export function App() {
       }));
   const knownTags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
   const rowOf = (r: RemoteRef) => remote?.find((x) => x.entityType === r.entityType && x.id === r.id);
+  const linkedKey = linkedTo ? remoteKey(linkedTo) : null;
+  const [linkedView, , linkedError] = useRefresh<{ key: string; view: RemoteView } | null>(
+    async () => (linkedTo ? { key: remoteKey(linkedTo), view: await rpc("remote.view", linkedTo) } : null),
+    [linkedKey],
+    (ev) => linkedTo !== null && ev.type === "remote.changed",
+  );
+  const linkedFrom = useMemo(() => {
+    if (!linkedTo) return null;
+    const ready = linkedView?.key === linkedKey;
+    const entity = ready ? linkedView.view.entity : undefined;
+    const rows = backlinks(linkedTo, entity, notes ?? []);
+    const keys = new Set(
+      rows.flatMap((r) => [targetKey(resolve(r.target)), ...("entityType" in r.target ? [remoteKey(r.target)] : [])]),
+    );
+    const name = items.find((i) => sameTarget(i.entity, linkedTo))?.title || entity?.title || rowOf(linkedTo)?.title;
+    const label = name ? `${name} #${linkedTo.id}` : `#${linkedTo.id}`;
+    return {
+      label: tr(`参照元: ${label}`, `Linked from: ${label}`),
+      has: (i: Item) => keys.has(targetKey(i.target)) || (i.entity !== null && keys.has(remoteKey(i.entity))),
+      loading: !ready && !linkedError,
+      onClear: () => setLinkedTo(null),
+    };
+  }, [linkedTo, linkedKey, linkedView, linkedError, notes, items, remote, locale]);
 
   const lead = !docked && (
     <IconButton
@@ -649,15 +687,18 @@ export function App() {
             <Navigator
               items={items}
               loading={notes === null}
-              error={error}
+              error={error ?? (linkedTo ? linkedError : null)}
               shown={wide ? [ref] : [main, ref]}
               place={place}
+              query={query}
               session={session}
               over={overlaid}
               wide={wide}
+              linkedFrom={linkedFrom}
               inputRef={searchRef}
               onBeforeRestart={flush}
               onPlace={setPlace}
+              onQuery={setQuery}
               onPick={pickRow}
               onEnter={openRow}
               onNew={canEdit ? () => void newNote() : null}
@@ -713,7 +754,6 @@ export function App() {
                   tail={<span className="m">{tr("閲覧のみ", "Read only")}</span>}
                   notes={notes ?? []}
                   entries={entries}
-                  sections
                   onOpen={openBeside}
                 />
               )}
@@ -828,7 +868,6 @@ export function App() {
                     tail={refTail}
                     notes={notes ?? []}
                     entries={entries}
-                    sections={wide}
                     onOpen={openBeside}
                   />
                 ) : (

@@ -355,6 +355,112 @@ describe("links of a note", () => {
       },
     );
   });
+
+  it("shows status dots and experiment dates in リンク and 参照元, with 参照元 ordered newest-first", async () => {
+    env.disk = `---\ntitle: A\nlinks:\n  - experiments/8\n---\n\nSee [nine](experiments/9)\n`;
+    const bound = summary({ entityId: 7, status: "published" });
+    const draft = summary({
+      path: "d.md",
+      title: "Draft",
+      refs: ["experiments/7"],
+      meta: { date: "2026-12-18" },
+      modifiedAt: "2026-12-18T00:00:00Z",
+    });
+    const openA = handlers["notes.open"]!;
+    await withHandlers(
+      {
+        "remote.list": ({ entityType }: { entityType: string }) =>
+          entityType === "items"
+            ? []
+            : [
+                remoteRow(7, "A"),
+                remoteRow(8, "Eight", {
+                  date: "2026-12-10",
+                  modifiedAt: "2026-12-10 10:00:00",
+                  statusTitle: "Running",
+                }),
+                remoteRow(9, "Nine", { date: "2026-12-24", modifiedAt: "2026-12-24 10:00:00" }),
+              ],
+        "remote.view": (p: { id: number }) => ({
+          ...view(p),
+          entity: {
+            ...view(p).entity,
+            related_experiments_links: [
+              { entityid: 8, title: "Eight" },
+              { entityid: 99, title: "Ghost" },
+              { entityid: 9, title: "Nine" },
+            ],
+          },
+        }),
+        "notes.list": () => [bound, draft],
+        "notes.open": (p) => ({ ...(openA(p) as object), summary: bound }),
+      },
+      async () => {
+        await reload();
+        // リンク preserves explicit-first order, shows StatusDot and shortDate
+        expect(lines("リンク")).toEqual(["Eight", "Nine"]);
+        const linkRows = [...section("リンク")!.querySelectorAll(".line")];
+        expect(linkRows[0]!.querySelector(".st-dot")?.getAttribute("aria-label")).toBe("状態: Running");
+        expect(linkRows[0]!.querySelector(".m")?.textContent).toBe("#8 · 12月10日");
+        expect(linkRows[1]!.querySelector(".st-dot")).toBeNull();
+        expect(linkRows[1]!.querySelector(".m")?.textContent).toBe("#9 · 12月24日 · 本文中");
+        // 参照元 is ordered newest-first, with unmatched rows after matched ones
+        expect(lines("参照元")).toEqual(["Nine", "Draft", "Eight", "Ghost"]);
+        const backRows = [...section("参照元")!.querySelectorAll(".line")];
+        expect(backRows[0]!.querySelector(".m")?.textContent).toBe("#9 · 12月24日");
+        expect(backRows[1]!.querySelector(".m")?.textContent).toBe("下書き · 12月18日");
+        expect(backRows[2]!.querySelector(".st-dot")?.getAttribute("aria-label")).toBe("状態: Running");
+        expect(backRows[2]!.querySelector(".m")?.textContent).toBe("#8 · 12月10日");
+        expect(backRows[3]!.querySelector(".m")?.textContent).toBe("#99");
+      },
+    );
+  });
+
+  it("keeps showing リンク and 参照元 on a local note in the reference sheet so trail traversal continues", async () => {
+    env.disk = `${TEXT}\n[B](experiments/10)\n`;
+    const noteBText = "---\ntitle: Note B\nlinks:\n  - items/3\n---\n\nDetails of B\n";
+    const noteB = summary({ path: "exp/b.md", title: "Note B", entityId: 10, status: "published", refs: ["items/3"] });
+    const openA = handlers["notes.open"]!;
+    await withHandlers(
+      {
+        "remote.list": ({ entityType }: { entityType: string }) =>
+          entityType === "items"
+            ? [remoteRow(3, "Reagent", { entityType: "items" })]
+            : [remoteRow(10, "Note B"), remoteRow(9, "Nine")],
+        "remote.view": (p: { id: number }) => ({
+          ...view(p),
+          entity: {
+            ...view(p).entity,
+            ...(p.id === 10 ? { related_experiments_links: [{ entityid: 9, title: "Nine" }] } : {}),
+          },
+        }),
+        "notes.list": () => [summary(), noteB],
+        "notes.open": (p: { path: string }) =>
+          p.path === noteB.path
+            ? { path: noteB.path, text: noteBText, sha256: sha(noteBText), meta: {}, summary: noteB, assets: [] }
+            : openA(p as never),
+      },
+      async () => {
+        await reload();
+        const refSec = (t: string) =>
+          [...document.querySelectorAll<HTMLElement>(".pane.ref .sec")].find(
+            (s) => s.querySelector("h3")?.textContent === t,
+          );
+        const link = [...$(".ProseMirror")!.querySelectorAll("a")].find((a) => a.textContent === "B")!;
+        await click(link);
+        expect($(".frame")!.classList.contains("wide")).toBe(false);
+        expect(text(".pane.ref h1.title")).toBe("Note B");
+        expect([...refSec("リンク")!.querySelectorAll(".nm")].map((e) => e.textContent)).toEqual(["Reagent"]);
+        expect([...refSec("参照元")!.querySelectorAll(".nm")].map((e) => e.textContent)).toEqual(["Nine"]);
+        // Hop further from the local note's リンク section, then step back one hop
+        await click(refSec("リンク")!.querySelector(".nm")!);
+        expect(text(".pane.ref h1.title")).toBe("Entry 3");
+        await click(button("前の参照に戻る"));
+        expect(text(".pane.ref h1.title")).toBe("Note B");
+        expect(refSec("参照元")).toBeDefined();
+      },
+    );
+  });
 });
 
 describe("a note as a whole", () => {

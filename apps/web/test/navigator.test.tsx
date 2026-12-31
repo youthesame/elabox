@@ -414,6 +414,114 @@ describe("sorting, filtering and the width of the navigator", () => {
     );
   });
 
+  it("参照元を一覧で開く opens the wide overview across places with a filter chip that composes and clears", async () => {
+    env.disk = `${TEXT}\n[Reagent](items/3)\n`;
+    const draft = summary({
+      path: "exp/d.md",
+      title: "Local Draft",
+      refs: ["items/3"],
+      meta: { status: "Failed", date: "2026-12-23" },
+      modifiedAt: "2026-12-23T00:00:00Z",
+    });
+    const openA = handlers["notes.open"]!;
+    await withHandlers(
+      {
+        "notes.list": () => [summary({ meta: { date: "2026-12-01" } }), draft],
+        "notes.open": (p: { path: string }) =>
+          p.path === draft.path
+            ? {
+                path: draft.path,
+                text: "---\ntitle: Local Draft\n---\n",
+                sha256: "d",
+                meta: {},
+                summary: draft,
+                assets: [],
+              }
+            : openA(p as never),
+        "remote.list": ({ entityType }: { entityType: string }) =>
+          entityType === "items"
+            ? [
+                remoteRow(3, "Reagent", { entityType: "items", fullname: "Peer", userid: 2 }),
+                remoteRow(4, "Stock", {
+                  entityType: "items",
+                  fullname: "Peer",
+                  userid: 2,
+                  statusTitle: "Running",
+                  date: "2026-12-21",
+                }),
+              ]
+            : [
+                remoteRow(9, "Own Exp", { statusTitle: "Done", date: "2026-12-20" }),
+                remoteRow(10, "Unrelated", { date: "2026-12-19" }),
+                remoteRow(11, "Peer Exp", {
+                  fullname: "Peer",
+                  userid: 2,
+                  statusTitle: "Failed",
+                  date: "2026-12-22",
+                }),
+              ],
+        "remote.view": (p: { entityType?: string; id: number }) => ({
+          ...view(p),
+          entity: {
+            ...view(p).entity,
+            ...(p.id === 3
+              ? {
+                  title: "Reagent",
+                  related_experiments_links: [
+                    { entityid: 9, title: "Own Exp" },
+                    { entityid: 11, title: "Peer Exp" },
+                  ],
+                  related_items_links: [{ entityid: 4, title: "Stock" }],
+                }
+              : {}),
+          },
+        }),
+      },
+      async () => {
+        await reload();
+        const input = $<HTMLInputElement>(".find input")!;
+        await type(input, "Reagent");
+        // Open Reagent in the reference sheet from our note (while place is "own")
+        const link = [...$(".ProseMirror")!.querySelectorAll("a")].find((a) => a.textContent === "Reagent")!;
+        await click(link);
+        expect(text(".pane.ref h1.title")).toBe("Reagent");
+        await click(button("参照元を一覧で開く"));
+        expect($(".frame")!.classList.contains("wide")).toBe(true);
+        expect(input.value).toBe("");
+        expect(chips()).toEqual(["参照元: Reagent #3"]);
+        // Includes colleagues' experiments, resources, and local draft; excludes unrelated entries
+        expect(rows().sort()).toEqual(["Local Draft", "Own Exp", "Peer Exp", "Stock"]);
+
+        // Composes with facet filters including status and author
+        await pointerClick(button("絞り込み"));
+        expect(option("Failed")!.textContent).toBe("Failed2");
+        expect(option("Peer")!.textContent).toBe("Peer2");
+        await click(option("Failed")!);
+        expect(rows().sort()).toEqual(["Local Draft", "Peer Exp"]);
+        expect(chips()).toEqual(["参照元: Reagent #3", "Failed"]);
+        await click(option("Peer")!);
+        expect(rows()).toEqual(["Peer Exp"]);
+        // Clear all removes both linkedFrom and facet filters
+        await click($(".chips .clear")!);
+        expect(chips()).toEqual([]);
+        expect(rows().sort()).toEqual(["A", "Local Draft", "Own Exp", "Unrelated"]);
+
+        // Re-open backlinks and clear via the chip's × button
+        await click(button("参照元を一覧で開く"));
+        expect(chips()).toEqual(["参照元: Reagent #3"]);
+        await click(button("参照元: Reagent #3 の絞り込みを外す"));
+        expect(chips()).toEqual([]);
+
+        // Re-open backlinks and clear by switching place
+        await click(button("参照元を一覧で開く"));
+        expect(chips()).toEqual(["参照元: Reagent #3"]);
+        await click(button("リソース"));
+        expect(chips()).toEqual([]);
+        expect(rows().sort()).toEqual(["Reagent", "Stock"]);
+      },
+    );
+  });
+
   it("a click on a row, on its tag too, only opens it; tags are named only when they are the reason", async () => {
     await withHandlers(lists, async () => {
       await reload();
