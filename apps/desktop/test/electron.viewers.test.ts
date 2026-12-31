@@ -98,12 +98,13 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
     free: number;
     strong: { red: number; green: number; blue: number; yellow: number };
     lost: boolean | null;
+    viewZ: number | null;
   }
   /** What is drawn on the white: how much longer than high it is, how near it comes to an edge, how much of its height its left and right borders have, and which colours are strong in it. */
   const seen = (of = `document.querySelector(".mol-view canvas")`): Promise<Seen> =>
     run(`(() => {
       const i = ${of};
-      if (!i || !i.width || !i.height) return { width: i?.width ?? 0, height: i?.height ?? 0, transparent: 0, sides: 0, corner: [0, 0, 0, 0], ratio: 0, free: 0, strong: { red: 0, green: 0, blue: 0, yellow: 0 }, lost: null };
+      if (!i || !i.width || !i.height) return { width: i?.width ?? 0, height: i?.height ?? 0, transparent: 0, sides: 0, corner: [0, 0, 0, 0], ratio: 0, free: 0, strong: { red: 0, green: 0, blue: 0, yellow: 0 }, lost: null, viewZ: null };
       const o = new OffscreenCanvas(i.width, i.height).getContext("2d", { willReadFrequently: true });
       o.drawImage(i, 0, 0);
       const { data } = o.getImageData(0, 0, i.width, i.height);
@@ -129,10 +130,11 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
       };
       const sides = Math.min(border(left), border(right - 3));
       const gl = i._3dmol_viewer?.getRenderer?.()?.getContext?.();
-      return { width: i.width, height: i.height, transparent, sides, corner: [...data.subarray(0, 4)], ratio: xs.size / ys.size, free, strong, lost: gl?.isContextLost?.() ?? null };
+      const viewZ = i._3dmol_viewer?.getView?.()?.[3] ?? null;
+      return { width: i.width, height: i.height, transparent, sides, corner: [...data.subarray(0, 4)], ratio: xs.size / ys.size, free, strong, lost: gl?.isContextLost?.() ?? null, viewZ };
     })()`);
   const diag = (label: string, s: Seen) =>
-    `${label} ${JSON.stringify({ width: s.width, height: s.height, corner: s.corner, transparent: s.transparent, lost: s.lost, free: s.free, strong: s.strong })}`;
+    `${label} ${JSON.stringify({ width: s.width, height: s.height, corner: s.corner, transparent: s.transparent, lost: s.lost, viewZ: s.viewZ, free: s.free, strong: s.strong })}`;
   const waitSeen = (label: string, check: (s: Seen, d: string) => void, of?: string) =>
     vi.waitFor(
       async () => {

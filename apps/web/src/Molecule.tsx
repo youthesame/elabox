@@ -142,8 +142,17 @@ function snapshot(v: GLViewer, box: HTMLElement): Uint8Array<ArrayBuffer> {
 
 /** 3Dmol.js draws every viewer on one shared OffscreenCanvas, but only listens for `webglcontextlost` on each display canvas. */
 function revive(v: GLViewer, signal: AbortSignal) {
-  const canvas = v.getRenderer?.()?.getContext()?.canvas;
+  const renderer = v.getRenderer?.();
+  const canvas = renderer?.getContext()?.canvas;
   if (!canvas || canvas === v.getCanvas()) return;
+  const render = renderer.render.bind(renderer);
+  renderer.render = (...args: Parameters<typeof render>) => {
+    try {
+      render(...args);
+    } catch (e) {
+      if (!renderer.isLost()) throw e; // lost while drawing: drawn again below
+    }
+  };
   canvas.addEventListener(
     "webglcontextlost",
     () => {

@@ -146,6 +146,18 @@ export async function drive(app: ReturnType<typeof launch>) {
   const cdp = new WebSocket(pages[0]!.webSocketDebuggerUrl);
   cleanups.push(() => cdp.close());
   await new Promise((ok) => (cdp.onopen = ok));
+  const pageErrors: string[] = [];
+  stderrs.push(() => (pageErrors.length ? `page exceptions:\n${pageErrors.join("\n")}` : ""));
+  cdp.addEventListener("message", (m: MessageEvent) => {
+    const r = JSON.parse(String(m.data)) as {
+      method?: string;
+      params?: { exceptionDetails?: { text?: string; exception?: { description?: string } } };
+    };
+    if (r.method === "Runtime.exceptionThrown") {
+      const d = r.params?.exceptionDetails;
+      pageErrors.push(d?.exception?.description ?? d?.text ?? "unknown exception");
+    }
+  });
   let id = 0;
   const ask = (method: string, params: object) =>
     new Promise<any>((ok, ko) => {
@@ -160,6 +172,7 @@ export async function drive(app: ReturnType<typeof launch>) {
       cdp.addEventListener("message", heard);
       cdp.send(JSON.stringify({ id: n, method, params }));
     });
+  await ask("Runtime.enable", {});
   if (process.platform === "win32")
     await ask("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 0, mobile: false });
   const run = async (expression: string) => {
