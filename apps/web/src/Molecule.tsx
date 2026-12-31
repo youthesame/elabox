@@ -149,6 +149,7 @@ function revive(v: GLViewer, signal: AbortSignal) {
       "webglcontextlost",
       () => {
         v.setViewChangeCallback?.(() => {
+          if (v.getRenderer?.()?.getContext()?.isContextLost()) return;
           v.setViewChangeCallback(null);
           revive(v, signal);
         });
