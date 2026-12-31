@@ -37,7 +37,16 @@ export function cli(...args: string[]) {
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
-afterEach(async () => {
+const stderrs: (() => string)[] = [];
+afterEach(async (ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    const out = stderrs
+      .map((s) => s().trim())
+      .filter(Boolean)
+      .join("\n---\n");
+    if (out) console.error(`--- electron stderr ---\n${out.slice(-2000)}`);
+  }
+  stderrs.length = 0;
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
@@ -95,6 +104,7 @@ export function launch(ws: string, baseUrl: string, args: string[] = [], env: Re
   );
   let stderr = "";
   p.stderr!.on("data", (d) => (stderr += d));
+  stderrs.push(() => stderr);
   const exited = new Promise<number | null>((r) => p.on("exit", (code) => r(code)));
   const smoke = new Promise<Smoke>((ok, ko) => {
     let out = "";
@@ -138,21 +148,25 @@ export async function drive(app: ReturnType<typeof launch>) {
   await new Promise((ok) => (cdp.onopen = ok));
   let id = 0;
   const ask = (method: string, params: object) =>
-    new Promise<any>((ok) => {
+    new Promise<any>((ok, ko) => {
       const n = ++id;
       const heard = (m: MessageEvent) => {
-        const r = JSON.parse(String(m.data)) as { id: number; result: unknown };
+        const r = JSON.parse(String(m.data)) as { id: number; result?: unknown; error?: { message: string } };
         if (r.id !== n) return;
         cdp.removeEventListener("message", heard);
-        ok(r.result);
+        if (r.error) ko(new Error(`${method}: ${r.error.message}`));
+        else ok(r.result);
       };
       cdp.addEventListener("message", heard);
       cdp.send(JSON.stringify({ id: n, method, params }));
     });
   if (process.platform === "win32")
     await ask("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 0, mobile: false });
-  const run = async (expression: string) =>
-    (await ask("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
+  const run = async (expression: string) => {
+    const r = await ask("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
   const open = (label: string) =>
     vi.waitFor(
       async () =>
