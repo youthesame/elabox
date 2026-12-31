@@ -16,6 +16,7 @@ import {
   type AssetRef,
   type FilePeek,
   type ElabComment,
+  type ElabEntity,
   type ElabUpload,
   type NoteSummary,
   type RemoteView,
@@ -41,6 +42,7 @@ import {
   type FileTarget,
   type Item,
   type LinkRow,
+  type RecordRef,
   type RemoteRef,
   type Target,
 } from "./library.ts";
@@ -53,7 +55,7 @@ import { AssetImage } from "./Previews.tsx";
 import { StatusDot } from "./rows.tsx";
 import { MAX_THUMB, downloadAsset, onServerEvent, rpc } from "./rpc.ts";
 import { Icon, IconButton, MenuItem, PopButton, isEnter, toast, useAccess, useRefresh } from "./ui.tsx";
-import { dot, tr, trError, trKind, trPeek, type Words } from "./i18n.ts";
+import { tr, trError, trKind, trPeek, type Words } from "./i18n.ts";
 
 const CommentTimeline = ({ comments }: { comments: ElabComment[] }) => (
   <ol className="timeline">
@@ -95,7 +97,12 @@ export function Section({
 
 export type RailView = "list" | "card";
 /** How everything beside the text lists its files and links, and the records known by name. */
-export const RailCtx = createContext<{ view: RailView; setView: (v: RailView) => void; items: Item[] }>({
+export const RailCtx = createContext<{
+  view: RailView;
+  setView: (v: RailView) => void;
+  items: Item[];
+  onShowBacklinks?: (entry: RemoteRef) => void;
+}>({
   view: "list",
   setView: () => {},
   items: [],
@@ -541,25 +548,39 @@ const Unlink = ({ link, onRemove }: { link: Linked; onRemove?: (l: LinkRow) => v
     />
   );
 
-const LinkLines = ({ links, onOpen, onRemove }: LinksProps) =>
-  links.map((l) => (
-    <div key={targetKey(l.target)} className="line">
-      <Icon name={l.icon} />
-      <Opener target={l.target} onOpen={onOpen}>
-        {l.title}
-      </Opener>
-      <span className="m num">
-        {[l.aside, l.explicit === false && tr("本文中", "In the text")].filter(Boolean).join(dot())}
-      </span>
-      <span className="sp" />
-      <Unlink link={l} onRemove={onRemove} />
-    </div>
-  ));
+const itemFor = (items: Item[], target: RecordRef) =>
+  items.find((i) => sameTarget(i.target, target) || sameTarget(i.entity, target));
+
+function LinkLines({ links, onOpen, onRemove }: LinksProps) {
+  const { items } = useContext(RailCtx);
+  return links.map((l) => {
+    const item = itemFor(items, l.target);
+    return (
+      <div key={targetKey(l.target)} className="line">
+        {item?.statusTitle ? <StatusDot item={item} /> : <Icon name={l.icon} />}
+        <Opener target={l.target} onOpen={onOpen}>
+          {l.title}
+        </Opener>
+        <span className="m num">
+          {[
+            l.aside,
+            item?.entityType === "experiments" && shortDate(item.date),
+            l.explicit === false && tr("本文中", "In the text"),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+        <span className="sp" />
+        <Unlink link={l} onRemove={onRemove} />
+      </div>
+    );
+  });
+}
 
 function LinkCards({ links, onOpen, onRemove }: LinksProps) {
   const { items } = useContext(RailCtx);
   const rows = links.map((link) => {
-    const item = items.find((i) => sameTarget(i.target, link.target) || sameTarget(i.entity, link.target));
+    const item = itemFor(items, link.target);
     // an entry with a local note is that note
     return { link, item, of: item?.target ?? link.target };
   });
@@ -610,22 +631,44 @@ export function Links({
   );
 }
 
-/** What links to the entry a note is bound to. */
+/** What links to an entry, newest first. */
 export function Backlinks({
   entry,
+  entity,
   notes,
   onOpen,
 }: {
   entry: RemoteRef;
+  entity?: ElabEntity;
   notes: NoteSummary[];
   onOpen: (t: Target) => void;
 }) {
-  const [v] = useRefresh<RemoteView>(
-    () => rpc("remote.view", entry),
-    [remoteKey(entry)],
-    (ev) => ev.type === "remote.changed",
+  const { items, onShowBacklinks } = useContext(RailCtx);
+  const [v] = useRefresh<RemoteView | null>(
+    () => (entity ? Promise.resolve(null) : rpc("remote.view", entry)),
+    [remoteKey(entry), entity !== undefined],
+    (ev) => !entity && ev.type === "remote.changed",
   );
-  return <Links title={tr("参照元", "Linked from")} links={backlinks(entry, v?.entity, notes)} onOpen={onOpen} />;
+  const order = new Map(items.flatMap((it, i) => [it.target, it.entity ?? it.target].map((t) => [targetKey(t), i])));
+  const links = backlinks(entry, entity ?? v?.entity, notes).toSorted(
+    (a, b) => (order.get(targetKey(a.target)) ?? Infinity) - (order.get(targetKey(b.target)) ?? Infinity),
+  );
+  return (
+    <Links
+      title={tr("参照元", "Linked from")}
+      links={links}
+      action={
+        onShowBacklinks && (
+          <IconButton
+            icon="table"
+            label={tr("参照元を一覧で開く", "Show linked entries in list")}
+            onClick={() => onShowBacklinks(entry)}
+          />
+        )
+      }
+      onOpen={onOpen}
+    />
+  );
 }
 
 const PICKS = 8;

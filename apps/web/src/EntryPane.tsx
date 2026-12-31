@@ -12,7 +12,6 @@ import { ItemBookings } from "./Bookings.tsx";
 import { dirName } from "./files.ts";
 import {
   KIND,
-  backlinks,
   draftName,
   entryLinks,
   levelName,
@@ -25,7 +24,7 @@ import {
 import { HtmlBody, type OpenLink } from "./HtmlBody.tsx";
 import { escapeHtml } from "./preview.ts";
 import { MAX_IMAGE, onServerEvent, rpc, urlOfRef } from "./rpc.ts";
-import { Comments, Links, NoteSections, RemoteFiles, StepList } from "./Sections.tsx";
+import { Backlinks, Comments, Links, NoteSections, RemoteFiles, StepList } from "./Sections.tsx";
 import { Meta } from "./SheetHead.tsx";
 import { Icon, IconButton, MenuItem, PopButton, toast, useAccess, useRefresh } from "./ui.tsx";
 import { dot, tr, trError } from "./i18n.ts";
@@ -221,7 +220,7 @@ export function EntryPane({
                   onOpen={onOpen}
                 />
                 <Links links={entryLinks(e)} onOpen={onOpen} />
-                <Links title={tr("参照元", "Linked from")} links={backlinks(entry, e, notes)} onOpen={onOpen} />
+                <Backlinks entry={entry} entity={e} notes={notes} onOpen={onOpen} />
                 <Comments key={remoteKey(entry)} of={entry} readOnly={preview} />
               </>
             )}
@@ -271,15 +270,12 @@ export function NotePane({
   tail,
   notes,
   entries,
-  sections,
   onOpen,
 }: PaneProps & {
   path: string;
   summary: NoteSummary | undefined;
   /** Every entry known by name. */
   entries: Item[];
-  /** With its steps, attachments, links and comments. */
-  sections?: boolean;
 }) {
   const [note, , error] = useRefresh(
     () => rpc("notes.open", { path }),
@@ -311,7 +307,7 @@ export function NotePane({
             {error && <p className="error">{trError(error)}</p>}
             {note && <HtmlBody html={html} title={meta.title ?? path} onOpen={onOpen} />}
           </div>
-          {note && sections ? (
+          {note ? (
             <NoteSections
               path={path}
               sha256={note.sha256}

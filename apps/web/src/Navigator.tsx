@@ -219,15 +219,26 @@ const Face = ({ filter: { facet, value }, color }: { filter: Filter; color?: str
 /** Values listed per facet before “ほか”; with more in all there is a field to find one. */
 const FEW = 8;
 
+export interface LinkedFilter {
+  label: string;
+  has: (i: Item) => boolean;
+  loading: boolean;
+  onClear: () => void;
+}
+
 function FilterMenu({
   items,
   facets,
   filters,
   colors,
+  canClear,
   onFilter,
+  onClear,
 }: Pick<ToolsProps, "items" | "filters" | "onFilter"> & {
   facets: Facet[];
   colors: Map<string | null, string | null>;
+  canClear: boolean;
+  onClear: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [unfolded, setUnfolded] = useState<Facet[]>([]);
@@ -251,7 +262,7 @@ function FilterMenu({
           onChange={(e) => setQuery(e.target.value)}
         />
       )}
-      <MenuItem icon="x" disabled={!filters.length} onClick={() => onFilter([])}>
+      <MenuItem icon="x" disabled={!canClear} onClick={onClear}>
         {tr("すべて解除", "Clear all")}
       </MenuItem>
       {lists.map(({ facet, values }) => {
@@ -293,17 +304,23 @@ interface ToolsProps {
   place: Place;
   sort: SortId;
   filters: Filter[];
+  linkedFrom?: LinkedFilter | null;
   onSort: (s: SortId) => void;
   onFilter: (f: Filter[]) => void;
   /** In front of them. */
   lead?: ReactNode;
 }
 /** Sort and filter of one place, with the filters that are on. */
-function Tools({ items, place, sort, filters, onSort, onFilter, lead }: ToolsProps) {
+function Tools({ items, place, sort, filters, linkedFrom, onSort, onFilter, lead }: ToolsProps) {
   const colors = new Map(items.map((i) => [i.statusTitle, i.statusColor]));
   const multipleAuthors = new Set(items.map((i) => i.author).filter(Boolean)).size > 1;
   // one's own notes have one author unless a global search spans others too
   const offered = (id: string) => place !== "own" || multipleAuthors || !id.startsWith("author");
+  const chipCount = filters.length + (linkedFrom ? 1 : 0);
+  const clearAll = () => {
+    onFilter([]);
+    linkedFrom?.onClear();
+  };
   return (
     <>
       <div className="tools">
@@ -334,7 +351,7 @@ function Tools({ items, place, sort, filters, onSort, onFilter, lead }: ToolsPro
           <Icon name="sort" />
         </PopButton>
         <PopButton
-          className={`ib${filters.length ? " on" : ""}`}
+          className={`ib${chipCount ? " on" : ""}`}
           label={tr("絞り込み", "Filter")}
           panel="pick"
           content={() => (
@@ -343,15 +360,29 @@ function Tools({ items, place, sort, filters, onSort, onFilter, lead }: ToolsPro
               facets={(Object.keys(FACETS) as Facet[]).filter(offered)}
               filters={filters}
               colors={colors}
+              canClear={chipCount > 0}
               onFilter={onFilter}
+              onClear={clearAll}
             />
           )}
         >
           <Icon name="filter" />
         </PopButton>
       </div>
-      {filters.length > 0 && (
+      {chipCount > 0 && (
         <div className="chips">
+          {linkedFrom && (
+            <span className="chip">
+              {linkedFrom.label}
+              <button
+                type="button"
+                aria-label={tr(`${linkedFrom.label} の絞り込みを外す`, `Remove the filter ${linkedFrom.label}`)}
+                onClick={linkedFrom.onClear}
+              >
+                <Icon name="x" />
+              </button>
+            </span>
+          )}
           {filters.map((f) => (
             <span key={f.facet + f.value} className="chip">
               <Face filter={f} color={colors.get(f.value)} />
@@ -364,8 +395,8 @@ function Tools({ items, place, sort, filters, onSort, onFilter, lead }: ToolsPro
               </button>
             </span>
           ))}
-          {filters.length > 1 && (
-            <button type="button" className="clear" onClick={() => onFilter([])}>
+          {chipCount > 1 && (
+            <button type="button" className="clear" onClick={clearAll}>
               {tr("すべて解除", "Clear all")}
             </button>
           )}
@@ -405,11 +436,14 @@ export function Navigator({
   error,
   shown,
   place,
+  query,
   session,
   over,
   wide,
+  linkedFrom,
   inputRef,
   onPlace,
+  onQuery,
   onPick,
   onEnter,
   onNew,
@@ -428,13 +462,17 @@ export function Navigator({
   /** What the sheets show now. */
   shown: (Target | null)[];
   place: Place;
+  query: string;
   session: RpcResult<"session.info"> | null;
   /** Lying over the sheets instead of beside them. */
   over: boolean;
   /** The overview: a table, or cards, in place of the note being written. */
   wide: boolean;
+  /** Entries and notes that link to a chosen target. */
+  linkedFrom?: LinkedFilter | null;
   inputRef: RefObject<HTMLInputElement | null>;
   onPlace: (p: Place) => void;
+  onQuery: (q: string) => void;
   /** A click on a row. */
   onPick: (t: RecordRef) => void;
   /** Enter on a row. */
@@ -455,7 +493,6 @@ export function Navigator({
   onBeforeRestart: () => Promise<boolean>;
 }) {
   const locale = useLocale();
-  const [query, setQuery] = useState("");
   const [cur, setCur] = useState(-1);
   const [view, setView] = usePersisted<"table" | "cards">("elabox.wideView", "table");
   const gallery = wide && view === "cards";
@@ -504,7 +541,7 @@ export function Navigator({
     setCur(-1);
     setPages(1);
     list.current!.scrollTop = 0;
-  }, [q, place, sort, filters, wide, view]);
+  }, [q, place, sort, filters, wide, view, linkedFrom?.label]);
 
   /** What the search finds, with the words around it when only the text has them. */
   const found = useMemo(() => {
@@ -518,10 +555,11 @@ export function Navigator({
     }
     return out;
   }, [items, q, hits]);
+  const pool = useMemo(() => (linkedFrom ? [...found.keys()].filter(linkedFrom.has) : null), [found, linkedFrom]);
   const { has } = PLACES.find((p) => p.id === place)!;
-  const here = useMemo(() => [...found.keys()].filter(has), [found, has]);
-  const filterPool = useMemo(() => (q ? [...found.keys()] : here), [q, found, here]);
-  const focus = place === "own" && !wide && !q && !filters.length && sort === "date";
+  const here = useMemo(() => pool ?? [...found.keys()].filter(has), [pool, found, has]);
+  const filterPool = useMemo(() => pool ?? (q ? [...found.keys()] : here), [pool, q, found, here]);
+  const focus = place === "own" && !wide && !q && !filters.length && !linkedFrom && sort === "date";
   const candidates = useMemo(() => (focus ? activeCandidates(items) : NO_ITEMS), [focus, items]);
   const card = useCards(candidates.map((i) => i.target));
   const stepsOf = (i: Item) => card(i.target)?.steps ?? null;
@@ -546,7 +584,7 @@ export function Navigator({
         ),
       ];
     }
-    const left = new Set([...found.keys()].filter((i) => passes(i, filters)));
+    const left = new Set((pool ?? [...found.keys()]).filter((i) => passes(i, filters)));
     const take = (label: string, of: (i: Item) => boolean): [string, Item[]] => {
       const rows = [...left].filter(of);
       for (const i of rows) left.delete(i);
@@ -558,7 +596,7 @@ export function Navigator({
       ),
       take(tr("本文に含む", "In the text"), () => true),
     ].filter(([, rows]) => rows.length > 0);
-  }, [q, here, found, filters, sort, wide, gallery, place, activeKeys, locale]);
+  }, [q, here, pool, found, filters, sort, wide, gallery, place, activeKeys, locale]);
   const rows = groups.flatMap(([, g]) => g);
   useEffect(() => {
     list.current?.querySelector(".cur")?.scrollIntoView?.({ block: "nearest" });
@@ -613,7 +651,7 @@ export function Navigator({
             aria-label={tr("題名・#ID・著者・タグ・試薬で検索", "Search titles, #IDs, authors, tags and reagents")}
             autoComplete="off"
             spellCheck={false}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => onQuery(e.target.value)}
             onKeyDown={(e) => {
               if (isIme(e)) return;
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -626,7 +664,7 @@ export function Navigator({
                 if (item) onEnter(item.target);
               } else if (e.key === "Escape" && query) {
                 e.preventDefault();
-                setQuery("");
+                onQuery("");
               }
             }}
           />
@@ -641,7 +679,8 @@ export function Navigator({
             type="button"
             aria-current={p.id === place}
             onClick={() => {
-              setQuery("");
+              onQuery("");
+              linkedFrom?.onClear();
               onPlace(p.id);
             }}
           >
@@ -669,6 +708,7 @@ export function Navigator({
         place={place}
         sort={sort}
         filters={filters}
+        linkedFrom={linkedFrom}
         onSort={setSort}
         onFilter={(f) => setAllFilters({ ...allFilters, [place]: f })}
         lead={
@@ -755,15 +795,17 @@ export function Navigator({
         )}
         {!rows.length && !error && (
           <p className="m none">
-            {loading
+            {loading || linkedFrom?.loading
               ? tr("読み込んでいます", "Loading")
               : filters.length
                 ? tr("条件に合うものはありません", "Nothing matches the filters")
                 : q
                   ? tr(`「${q}」に一致するものはありません`, `Nothing matches “${q}”`)
-                  : place === "own" && onNew
-                    ? tr("＋ で最初のノートを書きはじめます", "Start your first note with +")
-                    : tr("まだありません", "Nothing here yet")}
+                  : linkedFrom
+                    ? tr("条件に合うものはありません", "Nothing matches the filters")
+                    : place === "own" && onNew
+                      ? tr("＋ で最初のノートを書きはじめます", "Start your first note with +")
+                      : tr("まだありません", "Nothing here yet")}
           </p>
         )}
       </div>
