@@ -460,20 +460,9 @@ export function matches(i: Item, q: string): boolean {
 
 // ---------- how values read ----------
 
-let cachedYear = 0;
-let cachedYearAt = 0;
-function currentYear(): number {
-  const now = Date.now();
-  if (now - cachedYearAt > 60_000) {
-    cachedYear = new Date(now).getFullYear();
-    cachedYearAt = now;
-  }
-  return cachedYear;
-}
-
 export const shortDate = (d: string, now?: Date) => {
   const [y, m, day] = d.split("-");
-  const year = now ? now.getFullYear() : currentYear();
+  const year = (now ?? new Date()).getFullYear();
   return dayText(Number(day), Number(m), Number(y) === year ? undefined : Number(y));
 };
 

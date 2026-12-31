@@ -325,6 +325,7 @@ export const box = (over: Partial<DOMRect>) => ({ ...new DOMRect().toJSON(), ...
 export const setupApp = () => {
   beforeEach(async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-29T05:00:00Z"));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     env.disk = TEXT;
     env.saves = [];
