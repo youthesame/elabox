@@ -141,6 +141,7 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
         const s = await seen(of);
         const d = diag(label, s);
         expect(s.corner, d).toEqual([255, 255, 255, 255]);
+        expect(s.transparent, d).toBe(0);
         check(s, d);
         return s;
       },
@@ -211,6 +212,7 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
           const s = await seen(`${tiles}[${n}]`);
           const d = diag(name, s);
           expect(s.corner, d).toEqual([255, 255, 255, 255]);
+          expect(s.transparent, d).toBe(0);
           expect(s.free, d).toBeGreaterThan(0.02);
           expect(s.free, d).toBeLessThan(0.36);
           if (n % 2) expect(s.sides, d).toBeGreaterThan(0.5);

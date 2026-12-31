@@ -142,17 +142,20 @@ function snapshot(v: GLViewer, box: HTMLElement): Uint8Array<ArrayBuffer> {
 
 /** 3Dmol.js draws every viewer on one shared OffscreenCanvas, but only listens for `webglcontextlost` on each display canvas. */
 function revive(v: GLViewer, signal: AbortSignal) {
-  const canvas = v.getRenderer?.()?.getContext()?.canvas;
-  if (!canvas || canvas === v.getCanvas()) return;
-  canvas.addEventListener(
-    "webglcontextlost",
-    () => {
-      if (signal.aborted) return;
-      v.resize();
-      if (v.getRenderer?.()?.getContext()?.canvas !== canvas) revive(v, signal);
-    },
-    { once: true, signal },
-  );
+  if (signal.aborted) return;
+  v.getRenderer?.()
+    ?.getContext()
+    ?.canvas.addEventListener(
+      "webglcontextlost",
+      () => {
+        v.setViewChangeCallback?.(() => {
+          v.setViewChangeCallback(null);
+          revive(v, signal);
+        });
+        v.resize();
+      },
+      { once: true, signal },
+    );
 }
 
 /** Shift turns the picture in its plane and ⌘ or Ctrl moves it; any other drag is left to 3Dmol.js. */
