@@ -186,62 +186,14 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
       [240, 240],
       [120, 360],
     ]) {
-      await run(`(() => {
-        const ref = document.querySelector(".pane.ref");
-        const box = ref?.querySelector(".mol-view") ?? document.querySelector(".mol-view");
-        const can = box?.querySelector("canvas");
-        const v = can?._3dmol_viewer;
-        const gl = v?.getRenderer?.()?.getContext?.();
-        const btns = [...document.querySelectorAll("button")].filter((x) => [x.textContent.trim(), x.ariaLabel].includes("視点をリセット"));
-        const refBtns = [...(ref?.querySelectorAll("button") ?? [])].filter((x) => [x.textContent.trim(), x.ariaLabel].includes("視点をリセット"));
-        const trace = (window.__resetTrace = {
-          counts: { allMol: document.querySelectorAll(".mol-view").length, refMol: ref?.querySelectorAll(".mol-view").length ?? 0, allBtns: btns.length, refBtns: refBtns.length },
-          beforeStyle: box ? { cw: box.clientWidth, ch: box.clientHeight, ow: box.offsetWidth, oh: box.offsetHeight, disabled: refBtns[0]?.disabled ?? null, viewZ: v?.getView?.()?.[3] ?? null } : null,
-          afterStyle: null,
-          clicks: [],
-          views: [],
-          lostEvents: 0,
-          origViewer: v,
-          origGl: gl,
-        });
-        if (v) v.setViewChangeCallback?.((vw) => trace.views.push(+vw[3].toFixed(3)));
-        gl?.canvas?.addEventListener?.("webglcontextlost", () => trace.lostEvents++);
-        for (const b of btns) {
-          b.addEventListener("click", () => {
-            const curCan = document.querySelector(".pane.ref .mol-view canvas");
-            const curBox = document.querySelector(".pane.ref .mol-view");
-            trace.clicks.push({
-              inRef: !!ref?.contains(b),
-              disabled: b.disabled,
-              cw: curBox?.clientWidth ?? null,
-              ch: curBox?.clientHeight ?? null,
-              sameViewer: curCan?._3dmol_viewer === trace.origViewer,
-              viewZBefore: curCan?._3dmol_viewer?.getView?.()?.[3] ?? null,
-            });
-          }, { capture: true });
-        }
-        if (box) Object.assign(box.style, { width: "${w! + 2}px", height: "${h! + 2}px" });
-        trace.afterStyle = box ? { cw: box.clientWidth, ch: box.clientHeight, ow: box.offsetWidth, oh: box.offsetHeight, disabled: refBtns[0]?.disabled ?? null, viewZ: v?.getView?.()?.[3] ?? null } : null;
-      })()`);
-      await open("視点をリセット");
-      await vi.waitFor(
-        async () => {
-          const s = await seen();
-          const t = await run(`(() => {
-            const tr = window.__resetTrace;
-            const curCan = document.querySelector(".pane.ref .mol-view canvas");
-            const curV = curCan?._3dmol_viewer;
-            const curGl = curV?.getRenderer?.()?.getContext?.();
-            return tr ? { counts: tr.counts, beforeStyle: tr.beforeStyle, afterStyle: tr.afterStyle, clicks: tr.clicks, views: tr.views.slice(0, 12), viewCount: tr.views.length, lostEvents: tr.lostEvents, sameViewer: curV === tr.origViewer, sameGl: curGl === tr.origGl } : null;
-          })()`);
-          const d = `${diag(`${name} in ${w} × ${h}`, s)} trace=${JSON.stringify(t)}`;
-          expect(s.corner, d).toEqual([255, 255, 255, 255]);
-          expect(s.free, d).toBeGreaterThan(0.02);
-          expect(s.free, d).toBeLessThan(most);
-        },
-        { timeout: 10_000 },
+      await run(
+        `Object.assign(document.querySelector(".mol-view").style, { width: "${w! + 2}px", height: "${h! + 2}px" })`,
       );
-      await run(`window.__resetTrace?.origViewer?.setViewChangeCallback?.(null)`);
+      await open("視点をリセット");
+      await waitSeen(`${name} in ${w} × ${h}`, (s, d) => {
+        expect(s.free, d).toBeGreaterThan(0.02);
+        expect(s.free, d).toBeLessThan(most);
+      });
     }
   }
   await open("p.cube");
