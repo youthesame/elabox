@@ -780,10 +780,6 @@ kbd {
   cursor: pointer;
   contain: layout style;
 }
-.frame:not(.wide) .list .row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 46px;
-}
 .row:hover,
 .row.cur {
   background: var(--hover);
