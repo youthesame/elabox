@@ -103,8 +103,8 @@ function phone(name: string, kv: Kv, paired: Paired | null) {
   sessions.push(s);
   return s.start();
 }
-const until = (s: DeviceSession, conn: Conn) =>
-  vi.waitFor(() => expect(s.state.conn).toBe(conn), { timeout: 15_000, interval: 20 });
+const wait = <T>(fn: () => T | Promise<T>) => vi.waitFor(fn, { timeout: 15_000, interval: 20 });
+const until = (s: DeviceSession, conn: Conn) => wait(() => expect(s.state.conn).toBe(conn));
 
 /** Open the window, pair, compare the codes on both screens, approve. */
 async function pair(name: string, access: DeviceAccess = "read") {
@@ -112,7 +112,7 @@ async function pair(name: string, access: DeviceAccess = "read") {
   await app.call("relay.pairing", { open: true });
   const s = phone(name, kv, null);
   await until(s, "pairing");
-  const pending = await vi.waitFor(async () => {
+  const pending = await wait(async () => {
     const p = (await app.call("relay.status", {})).pairing.pending.find((x) => x.name === name);
     expect(p).toBeDefined();
     return p!;
@@ -121,7 +121,7 @@ async function pair(name: string, access: DeviceAccess = "read") {
   // S14: host reconnect re-announces the phone's existing relay `cid`, so the host must mint a fresh `attemptId` for the new SAS handshake
   const firstAttemptId = pending.attemptId;
   app.reconnectRelay();
-  const refreshed = await vi.waitFor(async () => {
+  const refreshed = await wait(async () => {
     const p = (await app.call("relay.status", {})).pairing.pending.find((x) => x.name === name);
     expect(p).toBeDefined();
     expect(p!.attemptId).not.toBe(firstAttemptId);
@@ -176,7 +176,7 @@ beforeAll(async () => {
   if (!("status" in r)) throw new Error("one account: nothing to choose");
   pairingUrl = r.status.pairingUrl!;
   await app.startRemote();
-  await vi.waitFor(async () => expect((await app.call("relay.status", {})).connected).toBe(true), { timeout: 15_000 });
+  await wait(async () => expect((await app.call("relay.status", {})).connected).toBe(true));
 });
 
 afterAll(async () => {
@@ -375,7 +375,7 @@ describe("Server ↔ workerd ↔ remote app", () => {
       await expect(save()).rejects.toThrow(REFUSED);
       for (const access of ["operate", "read", "operate"] as const) {
         await app.call("relay.setAccess", { deviceId, access });
-        await vi.waitFor(() => expect(s.state.access).toBe(access));
+        await wait(() => expect(s.state.access).toBe(access));
         if (access === "operate") expect(await save()).toMatchObject({ ok: true });
         else await expect(save()).rejects.toThrow(REFUSED);
       }
@@ -420,7 +420,7 @@ describe("Server ↔ workerd ↔ remote app", () => {
     try {
       await app.call("ui.openReview", { path: "exp/a.md" });
       await app.call("remote.refresh", { entityType: "experiments" }); // sealed in order after any host-local event
-      await vi.waitFor(() => expect(phoneSaw).toContain("remote.changed"));
+      await wait(() => expect(phoneSaw).toContain("remote.changed"));
       expect(hostSaw).toEqual(["ui.openReview", "remote.changed"]);
       expect(phoneSaw).not.toContain("ui.openReview");
       await expect(s.call("ui.here" as "notes.list", {})).rejects.toThrow(REFUSED);
@@ -585,7 +585,7 @@ describe("Server ↔ workerd ↔ remote app", () => {
     const before = await devices();
 
     app.reconnectRelay();
-    await vi.waitFor(async () => expect((await app.call("relay.status", {})).connected).toBe(true));
+    await wait(async () => expect((await app.call("relay.status", {})).connected).toBe(true));
     await app.call("relay.disconnect", {});
     await until(phoneSession, "offline");
     expect(await desk.call("notes.list", {}, true)).not.toEqual([]);
@@ -595,9 +595,7 @@ describe("Server ↔ workerd ↔ remote app", () => {
     const old = relay!;
     await app.call("relay.deploy", { cfToken: "cf-e2e-token", slug: "elabox-e2e" });
     await old.stop();
-    await vi.waitFor(async () => expect((await app.call("relay.status", {})).connected).toBe(true), {
-      timeout: 15_000,
-    });
+    await wait(async () => expect((await app.call("relay.status", {})).connected).toBe(true));
     const again = phone("roaming", kv, (await kv.get<Paired>(deviceKey()))!);
     await until(again, "online");
     expect(await devices()).toEqual(before);
