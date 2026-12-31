@@ -79,6 +79,7 @@ export function createSaveQueue(io: SaveIo) {
         error = null;
         return true;
       }
+      if (paused) return false;
       try {
         const r = await io.write(text, saved.sha256);
         if (r.ok) {
