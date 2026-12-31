@@ -1654,7 +1654,9 @@ export async function createApp(cfg: AppConfig) {
         if (closed) return;
         if (rel.endsWith(".md")) {
           clearGone(rel);
-          clearTimeout(watchTimers.get(rel));
+          // Coalesce bursts within one fixed window rather than resetting the timer on every event,
+          // so continuous external writes cannot starve indexing or change notifications.
+          if (watchTimers.has(rel)) return;
           const t = setTimeout(() => {
             watchTimers.delete(rel);
             if (closed) return;
