@@ -59,6 +59,9 @@ export interface BaseSnapshot {
 const STATE_SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
+PRAGMA cache_size = -16000;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 67108864;
 CREATE TABLE IF NOT EXISTS binding (
   id INTEGER PRIMARY KEY,
   note_path TEXT NOT NULL,
@@ -178,11 +181,30 @@ const PAPERS_KEPT = 2000;
 const INDEX_SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA cache_size = -32000;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 268435456;
 CREATE TABLE IF NOT EXISTS entity (
   base_url TEXT NOT NULL, scope TEXT NOT NULL, entity_type TEXT NOT NULL, id INTEGER NOT NULL,
   title TEXT NOT NULL, modified_at TEXT NOT NULL, locked INTEGER NOT NULL, fullname TEXT NOT NULL,
   json TEXT NOT NULL,
   PRIMARY KEY (base_url, scope, entity_type, id)
+);
+CREATE TABLE IF NOT EXISTS entity_meta (
+  base_url TEXT NOT NULL, scope TEXT NOT NULL, entity_type TEXT NOT NULL, id INTEGER NOT NULL,
+  title TEXT NOT NULL, modified_at TEXT NOT NULL, locked INTEGER NOT NULL, fullname TEXT NOT NULL,
+  detail_fresh INTEGER NOT NULL DEFAULT 0,
+  is_bookable INTEGER NOT NULL DEFAULT 0,
+  meta_json TEXT NOT NULL,
+  PRIMARY KEY (base_url, scope, entity_type, id)
+);
+CREATE INDEX IF NOT EXISTS entity_meta_list ON entity_meta (base_url, scope, entity_type, modified_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS entity_meta_bookable ON entity_meta (base_url, scope, entity_type, is_bookable, id);
+CREATE TABLE IF NOT EXISTS search_doc (
+  base_url TEXT NOT NULL, scope TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
+  docid INTEGER NOT NULL,
+  sig TEXT,
+  PRIMARY KEY (base_url, scope, kind, ref)
 );
 CREATE TABLE IF NOT EXISTS upload_hash (
   base_url TEXT NOT NULL, scope TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, upload_id INTEGER NOT NULL,
@@ -364,7 +386,19 @@ export class StateStore extends Sqlite {
   }
 
   bindings(baseUrl: string, scope: string): BindingRow[] {
-    return this.bindingIds(baseUrl, scope).map((id) => this.bindingById(id));
+    return (
+      this.sql("SELECT * FROM binding WHERE base_url = ? AND scope = ? ORDER BY note_path").all(baseUrl, scope) as Row[]
+    ).map(toBinding);
+  }
+
+  bindingsWithLocalSteps(baseUrl: string, scope: string): Set<number> {
+    return new Set(
+      (
+        this.sql(
+          "SELECT DISTINCT ls.binding_id AS id FROM local_step ls JOIN binding b ON b.id = ls.binding_id WHERE b.base_url = ? AND b.scope = ?",
+        ).all(baseUrl, scope) as { id: number }[]
+      ).map((r) => r.id),
+    );
   }
 
   bindingsAtPath(notePath: string): BindingRow[] {
@@ -858,6 +892,7 @@ export class StateStore extends Sqlite {
         this.bindingByEntity(baseUrl, scope, entityType, entityId),
       bindingIds: () => this.bindingIds(baseUrl, scope),
       bindings: () => this.bindings(baseUrl, scope),
+      bindingsWithLocalSteps: () => this.bindingsWithLocalSteps(baseUrl, scope),
       createBinding: (notePath: string, entityType: EntityType, entityId: number | null = null) =>
         this.createBinding(notePath, baseUrl, scope, entityType, entityId),
       pins: () => this.pins(baseUrl, scope),
@@ -878,17 +913,50 @@ type CachedEntity = ElabEntity & { _detailFresh?: boolean };
 /** The FTS `text` column of a cached entity: its body with HTML tags blanked, tag names, `#id` and author. */
 const searchText = (e: ElabEntity) =>
   `${(e.body ?? e.body_html ?? "").replace(/<[^>]+>/g, " ")} ${(e.tags_decoded ?? []).map((t) => t.tag).join(" ")} #${e.id} ${e.id} ${e.fullname ?? ""}`;
-/** Bump when `searchText` changes: the remote search rows are then rebuilt once from the cached entities. */
-const SEARCH_VERSION = 1;
+const metaJson = (e: ElabEntity) =>
+  JSON.stringify([
+    e.userid,
+    e.canwrite_base,
+    e.canwrite,
+    e.category_title,
+    e.status_title,
+    e.tags_decoded,
+    e.date,
+    e.is_bookable,
+    e.book_max_minutes,
+  ]);
+const detailFreshOf = (e: CachedEntity) =>
+  e._detailFresh && e.uploads !== undefined && e.steps !== undefined && e.comments !== undefined ? 1 : 0;
+
+/** Bump when `searchText` or derived index tables change: rebuilt once from the cached entities. */
+const SEARCH_VERSION = 2;
 /** An entry whose id is exactly the query (`4` or `#4`) comes before everything that merely contains it. */
 const ID_FIRST = "(kind = 'remote' AND substr(ref, instr(ref, '/') + 1) = ltrim(?, '#')) DESC";
 
 /** Hits are filtered further on the client, so the list is long. */
 const MAX_HITS = 500;
 
+type ListedEntity = {
+  entityType: EntityType;
+  id: number;
+  title: string;
+  date: string | null;
+  modifiedAt: string;
+  locked: 0 | 1;
+  fullname: string;
+  userid: ElabEntity["userid"];
+  canwrite_base: ElabEntity["canwrite_base"];
+  canwrite: ElabEntity["canwrite"];
+  categoryTitle: ElabEntity["category_title"];
+  statusTitle: ElabEntity["status_title"];
+  tags: string[];
+  bookable: { maxMinutes: number } | null;
+};
+
 export class IndexStore extends Sqlite {
   private baseUrl: string;
   private scope: string;
+  private listCache = new Map<EntityType, ListedEntity[]>();
   constructor(dataDir: string, baseUrl: string, scope: string) {
     super(dataDir, "index.sqlite");
     this.baseUrl = baseUrl;
@@ -920,19 +988,62 @@ export class IndexStore extends Sqlite {
   private rebuildRemoteSearch() {
     this.tx(() => {
       this.db.exec("DELETE FROM search WHERE kind = 'remote'");
-      const put = this.sql(
+      this.db.exec("DELETE FROM search_doc");
+      this.db.exec("DELETE FROM entity_meta");
+      // Backfill docid map for any local search rows from an older schema version.
+      this.db.exec(
+        "INSERT OR REPLACE INTO search_doc (base_url, scope, kind, ref, docid, sig) SELECT '', '', 'local', ref, rowid, NULL FROM search WHERE kind = 'local'",
+      );
+      const putSearch = this.sql(
         "INSERT INTO search (base_url, scope, kind, ref, title, text) VALUES (?, ?, 'remote', ?, ?, ?)",
       );
-      for (const r of this.sql("SELECT base_url, scope, entity_type, id, title, json FROM entity").all() as Row[])
-        put.run(
+      const putDoc = this.sql(
+        "INSERT OR REPLACE INTO search_doc (base_url, scope, kind, ref, docid, sig) VALUES (?, ?, 'remote', ?, ?, NULL)",
+      );
+      const putMeta = this.sql(
+        "INSERT OR REPLACE INTO entity_meta (base_url, scope, entity_type, id, title, modified_at, locked, fullname, detail_fresh, is_bookable, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const r of this.sql("SELECT base_url, scope, entity_type, id, title, json FROM entity").all() as Row[]) {
+        const e = JSON.parse(r.json as string) as CachedEntity;
+        const ref = `${r.entity_type as string}/${r.id as number}`;
+        const res = putSearch.run(r.base_url as string, r.scope as string, ref, r.title as string, searchText(e));
+        putDoc.run(r.base_url as string, r.scope as string, ref, Number(res.lastInsertRowid));
+        putMeta.run(
           r.base_url as string,
           r.scope as string,
-          `${r.entity_type as string}/${r.id as number}`,
-          r.title as string,
-          searchText(JSON.parse(r.json as string) as ElabEntity),
+          r.entity_type as string,
+          r.id as number,
+          e.title,
+          e.modified_at,
+          e.locked,
+          e.fullname ?? "",
+          detailFreshOf(e),
+          e.is_bookable === 1 ? 1 : 0,
+          metaJson(e),
         );
+      }
       this.db.exec(`PRAGMA user_version = ${SEARCH_VERSION}`);
     });
+    this.listCache.clear();
+  }
+
+  /** Delete an FTS5 row in O(1) via its `search_doc` rowid mapping. */
+  private deleteSearchDoc(baseUrl: string, scope: string, kind: "remote" | "local", ref: string) {
+    const doc = this.sql("SELECT docid FROM search_doc WHERE base_url = ? AND scope = ? AND kind = ? AND ref = ?").get(
+      baseUrl,
+      scope,
+      kind,
+      ref,
+    ) as { docid: number } | undefined;
+    if (doc) {
+      this.sql("DELETE FROM search WHERE rowid = ?").run(doc.docid);
+      this.sql("DELETE FROM search_doc WHERE base_url = ? AND scope = ? AND kind = ? AND ref = ?").run(
+        baseUrl,
+        scope,
+        kind,
+        ref,
+      );
+    }
   }
 
   /** Merge `e` into the cached entry; an unchanged merge writes nothing, an unchanged title/text keeps the FTS row. */
@@ -959,6 +1070,7 @@ export class IndexStore extends Sqlite {
     const mergedJson = JSON.stringify(merged);
     if (e.steps !== undefined) this.putSteps(type, merged.id, e.steps);
     if (mergedJson === prevJson) return; // entity, search and upload_hash rows are all already exactly this
+    this.listCache.delete(type);
     const ref = `${type}/${merged.id}`;
     this.tx(() => {
       this.sql(
@@ -974,22 +1086,39 @@ export class IndexStore extends Sqlite {
         merged.fullname ?? "",
         mergedJson,
       );
-      const text = searchText(merged);
-      if (!prev || prev.title !== merged.title || searchText(prev) !== text) {
-        // a scan of the whole table, `ref` being unindexed: a new entry has no row to look for
-        if (prev)
-          this.sql("DELETE FROM search WHERE base_url = ? AND scope = ? AND kind = 'remote' AND ref = ?").run(
-            this.baseUrl,
-            this.scope,
-            ref,
-          );
-        this.sql("INSERT INTO search (base_url, scope, kind, ref, title, text) VALUES (?, ?, 'remote', ?, ?, ?)").run(
-          this.baseUrl,
-          this.scope,
-          ref,
-          merged.title,
-          text,
-        );
+      this.sql(
+        "INSERT OR REPLACE INTO entity_meta (base_url, scope, entity_type, id, title, modified_at, locked, fullname, detail_fresh, is_bookable, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        this.baseUrl,
+        this.scope,
+        type,
+        merged.id,
+        merged.title,
+        merged.modified_at,
+        merged.locked,
+        merged.fullname ?? "",
+        detailFreshOf(merged),
+        merged.is_bookable === 1 ? 1 : 0,
+        metaJson(merged),
+      );
+      const searchMaybeChanged =
+        !prev ||
+        prev.title !== merged.title ||
+        prev.body !== merged.body ||
+        prev.body_html !== merged.body_html ||
+        prev.fullname !== merged.fullname ||
+        JSON.stringify(prev.tags_decoded) !== JSON.stringify(merged.tags_decoded);
+      if (searchMaybeChanged) {
+        const text = searchText(merged);
+        if (!prev || prev.title !== merged.title || searchText(prev) !== text) {
+          if (prev) this.deleteSearchDoc(this.baseUrl, this.scope, "remote", ref);
+          const res = this.sql(
+            "INSERT INTO search (base_url, scope, kind, ref, title, text) VALUES (?, ?, 'remote', ?, ?, ?)",
+          ).run(this.baseUrl, this.scope, ref, merged.title, text);
+          this.sql(
+            "INSERT OR REPLACE INTO search_doc (base_url, scope, kind, ref, docid, sig) VALUES (?, ?, 'remote', ?, ?, NULL)",
+          ).run(this.baseUrl, this.scope, ref, Number(res.lastInsertRowid));
+        }
       }
       if (prev && JSON.stringify(prev.uploads) === JSON.stringify(merged.uploads)) return;
       const put = this.sql(
@@ -1002,7 +1131,7 @@ export class IndexStore extends Sqlite {
 
   ids(type: EntityType): number[] {
     return (
-      this.sql("SELECT id FROM entity WHERE base_url = ? AND scope = ? AND entity_type = ?").all(
+      this.sql("SELECT id FROM entity_meta WHERE base_url = ? AND scope = ? AND entity_type = ?").all(
         this.baseUrl,
         this.scope,
         type,
@@ -1013,10 +1142,12 @@ export class IndexStore extends Sqlite {
   /** Forget entries that eLabFTW no longer lists. */
   dropEntities(type: EntityType, ids: number[]) {
     if (!ids.length) return;
+    this.listCache.delete(type);
     const list = JSON.stringify(ids);
     this.tx(() => {
       for (const [table, id] of [
         ["entity", "id"],
+        ["entity_meta", "id"],
         ["entity_steps", "entity_id"],
         ["upload_hash", "entity_id"],
       ])
@@ -1024,7 +1155,10 @@ export class IndexStore extends Sqlite {
           `DELETE FROM ${table} WHERE base_url = ? AND scope = ? AND entity_type = ? AND ${id} IN (SELECT value FROM json_each(?))`,
         ).run(this.baseUrl, this.scope, type, list);
       this.sql(
-        "DELETE FROM search WHERE base_url = ? AND scope = ? AND kind = 'remote' AND ref IN (SELECT ? || '/' || value FROM json_each(?))",
+        "DELETE FROM search WHERE rowid IN (SELECT docid FROM search_doc WHERE base_url = ? AND scope = ? AND kind = 'remote' AND ref IN (SELECT ? || '/' || value FROM json_each(?)))",
+      ).run(this.baseUrl, this.scope, type, list);
+      this.sql(
+        "DELETE FROM search_doc WHERE base_url = ? AND scope = ? AND kind = 'remote' AND ref IN (SELECT ? || '/' || value FROM json_each(?))",
       ).run(this.baseUrl, this.scope, type, list);
     });
   }
@@ -1088,8 +1222,10 @@ export class IndexStore extends Sqlite {
   }
 
   hasFreshDetail(type: EntityType, id: number): boolean {
-    const e = this.entity(type, id) as CachedEntity | null;
-    return Boolean(e && e._detailFresh && e.uploads !== undefined && e.steps !== undefined && e.comments !== undefined);
+    const r = this.sql(
+      "SELECT detail_fresh FROM entity_meta WHERE base_url = ? AND scope = ? AND entity_type = ? AND id = ?",
+    ).get(this.baseUrl, this.scope, type, id) as { detail_fresh: number } | undefined;
+    return r?.detail_fresh === 1;
   }
 
   entity(type: EntityType, id: number): ElabEntity | null {
@@ -1097,11 +1233,12 @@ export class IndexStore extends Sqlite {
     return json === undefined ? null : (JSON.parse(json) as ElabEntity);
   }
 
-  list(type: EntityType) {
-    return (
+  list(type: EntityType): ListedEntity[] {
+    const cached = this.listCache.get(type);
+    if (cached) return cached;
+    const rows = (
       this.sql(
-        // one `json_extract` parses each (body-sized) row once, inside SQLite
-        "SELECT id, title, modified_at, locked, fullname, json_extract(json, '$.userid', '$.canwrite_base', '$.canwrite', '$.category_title', '$.status_title', '$.tags_decoded', '$.date', '$.is_bookable', '$.book_max_minutes') AS extra FROM entity WHERE base_url = ? AND scope = ? AND entity_type = ? ORDER BY modified_at DESC, id DESC",
+        "SELECT id, title, modified_at, locked, fullname, meta_json FROM entity_meta WHERE base_url = ? AND scope = ? AND entity_type = ? ORDER BY modified_at DESC, id DESC",
       ).all(this.baseUrl, this.scope, type) as Row[]
     ).map((r) => {
       const [
@@ -1114,7 +1251,7 @@ export class IndexStore extends Sqlite {
         date,
         is_bookable,
         book_max_minutes,
-      ] = JSON.parse(r.extra as string) as [
+      ] = JSON.parse(r.meta_json as string) as [
         ElabEntity["userid"],
         ElabEntity["canwrite_base"],
         ElabEntity["canwrite"],
@@ -1142,12 +1279,14 @@ export class IndexStore extends Sqlite {
         bookable: type === "items" && is_bookable === 1 ? { maxMinutes: book_max_minutes ?? 0 } : null,
       };
     });
+    this.listCache.set(type, rows);
+    return rows;
   }
 
   bookableItems(): number[] {
     return (
       this.sql(
-        "SELECT id FROM entity WHERE base_url = ? AND scope = ? AND entity_type = 'items' AND json_extract(json, '$.is_bookable') = 1 ORDER BY id",
+        "SELECT id FROM entity_meta WHERE base_url = ? AND scope = ? AND entity_type = 'items' AND is_bookable = 1 ORDER BY id",
       ).all(this.baseUrl, this.scope) as { id: number }[]
     ).map((r) => r.id);
   }
@@ -1174,19 +1313,32 @@ export class IndexStore extends Sqlite {
     ).run(BOOKINGS_KEPT);
   }
 
-  putLocal(path: string, title: string, text: string) {
+  /** Map of indexed local note paths to their last-indexed file signature. */
+  localSigs(): Map<string, string | null> {
+    return new Map(
+      (
+        this.sql("SELECT ref, sig FROM search_doc WHERE base_url = '' AND scope = '' AND kind = 'local'").all() as {
+          ref: string;
+          sig: string | null;
+        }[]
+      ).map((r) => [r.ref, r.sig]),
+    );
+  }
+
+  putLocal(path: string, title: string, text: string, sig: string | null = null) {
     this.tx(() => {
-      this.sql("DELETE FROM search WHERE kind = 'local' AND ref = ?").run(path);
-      this.sql("INSERT INTO search (base_url, scope, kind, ref, title, text) VALUES ('', '', 'local', ?, ?, ?)").run(
-        path,
-        title,
-        text,
-      );
+      this.deleteSearchDoc("", "", "local", path);
+      const res = this.sql(
+        "INSERT INTO search (base_url, scope, kind, ref, title, text) VALUES ('', '', 'local', ?, ?, ?)",
+      ).run(path, title, text);
+      this.sql(
+        "INSERT OR REPLACE INTO search_doc (base_url, scope, kind, ref, docid, sig) VALUES ('', '', 'local', ?, ?, ?)",
+      ).run(path, Number(res.lastInsertRowid), sig);
     });
   }
 
   dropLocal(path: string) {
-    this.sql("DELETE FROM search WHERE kind = 'local' AND ref = ?").run(path);
+    this.tx(() => this.deleteSearchDoc("", "", "local", path));
   }
 
   search(q: string) {

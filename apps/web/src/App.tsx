@@ -151,13 +151,18 @@ function useLibrary(canEdit: boolean) {
   const online = session?.online;
   useEffect(() => {
     if (!online || !canEdit) return;
-    for (const entityType of ["experiments", "items"] as const)
-      rpc("remote.refresh", { entityType }).then(reload, () => {}); // the cached list stays
+    void Promise.allSettled([
+      rpc("remote.refresh", { entityType: "experiments" }),
+      rpc("remote.refresh", { entityType: "items" }),
+    ]).then((res) => {
+      if (res.some((r) => r.status === "fulfilled")) reload();
+    });
   }, [online, canEdit, reload]);
   const [statuses] = useRefresh(
     async () => {
       const of = (entityType: EntityType) => rpc("catalog", { entityType }).then((c) => c.statuses);
-      return { experiments: await of("experiments"), items: await of("items") };
+      const [experiments, items] = await Promise.all([of("experiments"), of("items")]);
+      return { experiments, items };
     },
     [online],
     () => false, // colours change with the catalog, not with the notes
@@ -174,7 +179,20 @@ function useLibrary(canEdit: boolean) {
       ),
     [notes, remote, session?.userid, session?.user, session?.utcOffset, statuses],
   );
-  return { session, notes, remote, items, error: notesError ?? sessionError };
+  const indexes = useMemo(() => {
+    const byTarget = new Map<string, Item>();
+    for (const i of items) byTarget.set(targetKey(i.target), i);
+    const noteByPath = new Map((notes ?? []).map((n) => [n.path, n]));
+    const noteByEntity = new Map<string, NonNullable<typeof notes>[number]>();
+    for (const n of notes ?? []) {
+      if (n.entityId === null) continue;
+      const k = `${n.entityType}:${n.entityId}`;
+      if (!noteByEntity.has(k)) noteByEntity.set(k, n);
+    }
+    const remoteByKey = new Map((remote ?? []).map((r) => [remoteKey(r), r]));
+    return { byTarget, noteByPath, noteByEntity, remoteByKey };
+  }, [items, notes, remote]);
+  return { session, notes, remote, items, indexes, error: notesError ?? sessionError };
 }
 
 export function App() {
@@ -183,7 +201,7 @@ export function App() {
   const access = useAccess();
   const host = access === "host";
   const canEdit = access !== "read";
-  const { session, notes, remote, items, error } = useLibrary(canEdit);
+  const { session, notes, remote, items, indexes, error } = useLibrary(canEdit);
   const [path, setPath] = usePersisted<string | null>("elabox.note", null);
   /** An entry read in the main sheet, over the note. */
   const [entry, setEntry] = useState<RemoteRef | null>(null);
@@ -292,7 +310,7 @@ export function App() {
   const now = useNow(session);
   const { got: today } = useBookings(bookables.length > 0 && now ? dayOf(now) : null);
   const busy = useMemo(() => inUse(today?.bookings ?? [], now ?? ""), [today, now, locale]);
-  const here = items.find((i) => path !== null && sameTarget(i.target, { path }));
+  const here = path !== null ? indexes.byTarget.get(path) : undefined;
 
   // ---------- what the sheets show ----------
 
@@ -313,7 +331,7 @@ export function App() {
   /** An entry with a local note is that note. */
   const resolve = (t: RecordRef): RecordRef => {
     if ("path" in t) return t;
-    const n = notes?.find((x) => x.entityType === t.entityType && x.entityId === t.id);
+    const n = indexes.noteByEntity.get(remoteKey(t));
     return n ? { path: n.path } : t;
   };
   /** Switch the note being written. Its edits are saved first; a conflict or failed save keeps it open until resolved. */
@@ -436,10 +454,10 @@ export function App() {
     }
   };
 
-  const current = path === null ? undefined : notes?.find((n) => n.path === path);
+  const current = path === null ? undefined : indexes.noteByPath.get(path);
   const folders = (!entry && current?.folders) || [];
   const title = current ? noteTitle(current) : "";
-  const mainTitle = main && items.find((i) => sameTarget(i.target, main))?.title;
+  const mainTitle = main ? indexes.byTarget.get(targetKey(main))?.title : undefined;
   useEffect(() => {
     document.title = agenda
       ? tr("予約 — elabox", "Bookings — elabox")
@@ -531,7 +549,7 @@ export function App() {
         icon: itemIcon(i),
       }));
   const knownTags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
-  const rowOf = (r: RemoteRef) => remote?.find((x) => x.entityType === r.entityType && x.id === r.id);
+  const rowOf = (r: RemoteRef) => indexes.remoteByKey.get(remoteKey(r));
   const linkedKey = linkedTo ? remoteKey(linkedTo) : null;
   const [linkedView, , linkedError] = useRefresh<{ key: string; view: RemoteView } | null>(
     async () => (linkedTo ? { key: remoteKey(linkedTo), view: await rpc("remote.view", linkedTo) } : null),
@@ -626,7 +644,7 @@ export function App() {
     return () => clearTimeout(t);
   }, [ref]);
   const beside = ref ?? held;
-  const besideItem = beside && items.find((i) => sameTarget(i.target, beside));
+  const besideItem = beside ? indexes.byTarget.get(targetKey(beside)) : undefined;
   const cite = beside && ("entityType" in beside ? beside : besideItem?.entity);
   const refLead = trail.length > 1 && (
     <IconButton
@@ -676,6 +694,25 @@ export function App() {
     };
   }, [writing, canEdit, ed, path]);
 
+  const navActions = useRef({ pickRow, openRow, newNote, toggleSide, toggleWide });
+  navActions.current = { pickRow, openRow, newNote, toggleSide, toggleWide };
+  const onNavPick = useCallback((t: RecordRef) => navActions.current.pickRow(t), []);
+  const onNavEnter = useCallback((t: RecordRef) => navActions.current.openRow(t), []);
+  const onNavNew = useCallback(() => void navActions.current.newNote(), []);
+  const onNavFiles = useCallback(() => setSheet("files"), []);
+  const onNavBookings = useCallback(() => {
+    setEntry(null);
+    setOver(false);
+    setWide(false);
+    setAgenda(true);
+  }, []);
+  const onNavSettings = useCallback(() => setSheet("settings"), []);
+  const onNavHide = useCallback(() => navActions.current.toggleSide(), []);
+  const onNavWide = useCallback(() => navActions.current.toggleWide(), []);
+  const mainKey = main ? targetKey(main) : null;
+  const navShown = useMemo<(Target | null)[]>(() => (wide ? [ref] : [main, ref]), [wide, ref, mainKey]);
+  const bookingNotes = useMemo(() => items.filter((i) => i.local && i.entityType === "experiments"), [items]);
+
   return (
     <ThemeCtx value={theme}>
       <BookmarksCtx value={cardLinks}>
@@ -688,7 +725,7 @@ export function App() {
               items={items}
               loading={notes === null}
               error={error ?? (linkedTo ? linkedError : null)}
-              shown={wide ? [ref] : [main, ref]}
+              shown={navShown}
               place={place}
               query={query}
               session={session}
@@ -699,25 +736,16 @@ export function App() {
               onBeforeRestart={flush}
               onPlace={setPlace}
               onQuery={setQuery}
-              onPick={pickRow}
-              onEnter={openRow}
-              onNew={canEdit ? () => void newNote() : null}
-              onFiles={canEdit ? () => setSheet("files") : null}
+              onPick={onNavPick}
+              onEnter={onNavEnter}
+              onNew={canEdit ? onNavNew : null}
+              onFiles={canEdit ? onNavFiles : null}
               inUse={busy}
               booking={agenda && !wide}
-              onBookings={
-                bookables.length > 0
-                  ? () => {
-                      setEntry(null);
-                      setOver(false);
-                      setWide(false);
-                      setAgenda(true);
-                    }
-                  : null
-              }
-              onSettings={() => setSheet("settings")}
-              onHide={toggleSide}
-              onWide={toggleWide}
+              onBookings={bookables.length > 0 ? onNavBookings : null}
+              onSettings={onNavSettings}
+              onHide={onNavHide}
+              onWide={onNavWide}
             />
             <section
               ref={mainRef}
@@ -921,7 +949,7 @@ export function App() {
         <BookingHost
           session={session}
           bookables={bookables}
-          notes={items.filter((i) => i.local && i.entityType === "experiments")}
+          notes={bookingNotes}
           onNote={(t) => ("path" in resolve(t) ? void openMain(t) : openBeside(t))}
           onCreate={(b) => void newNoteFor(b)}
         />

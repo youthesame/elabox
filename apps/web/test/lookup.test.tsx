@@ -187,23 +187,28 @@ describe("what is near the window", () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
+        private target?: Element;
         constructor(f: (e: object[]) => void, { root }: IntersectionObserverInit) {
           roots.push(root as Element);
-          tell = (isIntersecting) => f([{ isIntersecting }]);
+          tell = (isIntersecting) => f([{ target: this.target, isIntersecting }]);
         }
-        observe() {}
+        observe(el: Element) {
+          this.target = el;
+        }
+        unobserve() {}
         disconnect = ended;
       },
     );
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(f: () => void) {
-          resized = f;
+        constructor(f: (e: object[]) => void) {
+          resized = () => f([{ target: watched }]);
         }
         observe(el: Element) {
           watched = el;
         }
+        unobserve() {}
         disconnect() {}
       },
     );

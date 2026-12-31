@@ -467,6 +467,10 @@ describe("in English", () => {
       await click(button("Widen list (Ctrl+Shift+\\)"));
       expect(text(".list thead")).toContain("Title");
       expect(stray()).toEqual([]);
+      await speak("日本語");
+      expect($('.list tbody [aria-label="ロック中"]')).not.toBeNull();
+      await speak("English");
+      expect(stray()).toEqual([]);
     });
   });
 

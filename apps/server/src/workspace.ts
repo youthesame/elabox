@@ -31,17 +31,25 @@ function realRoot(root: string): string {
 
 /** The absolute path of `rel` under `root` with its symlinks followed, and its lock key. `alias`: the case it really has. */
 function resolveIn(root: string, rel: string): { abs: string; key: string; alias: string | null } {
-  const p = resolve(root, rel);
-  const lexical = relative(resolve(root), p);
+  const rootResolved = resolve(root);
+  const p = resolve(rootResolved, rel);
+  const lexical = relative(rootResolved, p);
   if (outside(lexical) || hasHidden(lexical)) throw new Error(`hidden or outside path: ${rel}`);
   const rootReal = realRoot(root);
   const tail: string[] = [];
   let cur = p;
-  while (!existsSync(cur) && dirname(cur) !== cur) {
-    tail.unshift(basename(cur));
-    cur = dirname(cur);
+  let base: string;
+  for (;;) {
+    try {
+      base = realpathSync.native(cur);
+      break;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if ((code !== "ENOENT" && code !== "ENOTDIR") || dirname(cur) === cur) throw e;
+      tail.unshift(basename(cur));
+      cur = dirname(cur);
+    }
   }
-  const base = realpathSync.native(cur);
   const found = relative(rootReal, base);
   if (outside(found) || hasHidden(found)) throw new Error(`symlink leads to a hidden or outside path: ${rel}`);
   const asked = tail.length ? lexical.split(sep).slice(0, -tail.length).join(sep) : lexical;
@@ -210,15 +218,24 @@ export class Workspace {
   async notes(): Promise<string[]> {
     const out: string[] = [];
     const walk = async (dir: string) => {
+      const subdirs: Promise<void>[] = [];
       for (const d of await readdir(join(this.root, dir), { withFileTypes: true })) {
         if (d.name.startsWith(".") || d.name === "node_modules") continue;
         const path = dir ? `${dir}/${d.name}` : d.name;
-        if (d.isDirectory()) await walk(path);
+        if (d.isDirectory()) subdirs.push(walk(path));
         else if (d.isFile() && d.name.endsWith(".md")) out.push(path);
       }
+      if (subdirs.length) await Promise.all(subdirs);
     };
     await walk("");
     return out.sort();
+  }
+
+  /** Lightweight `lstat` signature for a regular file without reading its bytes. */
+  async fileSig(rel: string): Promise<string> {
+    const st = await lstat(this.abs(rel), { bigint: true });
+    if (!st.isFile()) throw new Error(`not a regular file: ${rel}`);
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
   }
 
   async read(rel: string): Promise<{ text: string; bytes: Buffer; sha256: string }> {
@@ -260,7 +277,7 @@ export class Workspace {
    * (dev, ino, size, mtime, ctime) is unchanged. Content only: never an authorization or visibility
    * check, and never a substitute for the fresh reads that saves, reviews and approvals compare.
    */
-  memo<T>(derive: (bytes: Buffer, rel: string, mtime: Date) => T): (rel: string) => Promise<T> {
+  memo<T>(derive: (bytes: Buffer, rel: string, mtime: Date, sig: string) => T): (rel: string) => Promise<T> {
     const cache = new Map<string, { sig: string; value: T }>();
     return async (rel) => {
       const abs = this.abs(rel);
@@ -277,7 +294,7 @@ export class Workspace {
       const hit = cache.get(rel);
       if (hit?.sig === sig) return hit.value;
       // stat before read: a write in between leaves a stale `sig` (recomputed next time), never stale content
-      const value = derive(await readFile(abs), rel, new Date(Number(st.mtimeMs)));
+      const value = derive(await readFile(abs), rel, new Date(Number(st.mtimeMs)), sig);
       cache.set(rel, { sig, value });
       return value;
     };
