@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import type { Card } from "@elabox/protocol";
 import { useCards } from "./cards.ts";
 import { idOf, shortDate, type RecordRef } from "./library.ts";
-import { observeNear } from "./Pdf.tsx";
+import { observeNear } from "./near.ts";
 import { Hit, RowTitle, Signs, StatusDot, attention, rowClass, type RowProps } from "./rows.tsx";
 import { Facts } from "./PeekCard.tsx";
 import { AssetImage } from "./Previews.tsx";

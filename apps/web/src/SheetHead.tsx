@@ -8,7 +8,7 @@ import {
   type VisibilityLevel,
 } from "@elabox/protocol";
 import { LEVELS, WHO, localDate, shortDate, visibilityText, type RawVisibility } from "./library.ts";
-import { rpc } from "./rpc.ts";
+import { cachedCatalog } from "./rpc.ts";
 import { Dot, Icon, IconButton, MenuItem, PopButton, isEnter, isIme } from "./ui.tsx";
 import { monthText, plural, tr } from "./i18n.ts";
 
@@ -241,7 +241,14 @@ export function Meta({
   const [catalog, setCatalog] = useState<RpcResult<"catalog"> | null>(null);
   const [allTags, setAllTags] = useState(false);
   useEffect(() => {
-    rpc("catalog", { entityType }).then(setCatalog, () => setCatalog(null));
+    let live = true;
+    cachedCatalog(entityType).then(
+      (c) => live && setCatalog(c),
+      () => live && setCatalog(null),
+    );
+    return () => {
+      live = false;
+    };
   }, [entityType]);
   const field = (
     label: string,

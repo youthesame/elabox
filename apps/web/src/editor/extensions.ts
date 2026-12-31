@@ -16,8 +16,8 @@ import Subscript from "@tiptap/extension-subscript";
 import Superscript from "@tiptap/extension-superscript";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import Suggestion, { type SuggestionOptions } from "@tiptap/suggestion";
-import katex from "katex";
 import { bookmarkClass } from "../Bookmark.tsx";
+import { katexSync, loadKatex } from "../katex.ts";
 import { IMAGE_RE, droppedFiles } from "../files.ts";
 import { tr, type Words } from "../i18n.ts";
 import { iconSvg, type IconName } from "../icons.ts";
@@ -112,11 +112,22 @@ interface UiOptions {
 }
 
 export function renderTex(el: HTMLElement, tex: string, display: boolean) {
-  try {
-    katex.render(tex, el, { displayMode: display, throwOnError: false, output: "htmlAndMathml" });
-  } catch {
-    el.textContent = tex;
-  }
+  const draw = (k: NonNullable<ReturnType<typeof katexSync>>) => {
+    try {
+      k.render(tex, el, { displayMode: display, throwOnError: false, output: "htmlAndMathml" });
+    } catch {
+      el.textContent = tex;
+    }
+  };
+  const k = katexSync();
+  if (k) return draw(k);
+  el.textContent = tex;
+  void loadKatex().then(
+    (loaded) => {
+      if (el.isConnected) draw(loaded);
+    },
+    () => {},
+  );
 }
 
 const MathInline = Node.create<UiOptions>({

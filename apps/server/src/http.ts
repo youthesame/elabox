@@ -1,12 +1,13 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, extname, join, normalize, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { MAX_FILE, type EntityType, type RpcMethod, type ServerEvent } from "@elabox/protocol";
+import { MAX_FILE, type AssetRef, type EntityType, type RpcMethod, type ServerEvent } from "@elabox/protocol";
 import type { App } from "./app.ts";
 import { attach } from "./client.ts";
 import { HttpError } from "./elab.ts";
@@ -151,8 +152,8 @@ interface SpaEntry {
 const spaCache = new Map<string, SpaEntry>();
 const SPA_CACHE_MAX = 256;
 
-/** A file of the built web UI, or its page for any other path. */
-export function serveSpa(webDir: string, url: URL): Response {
+/** A file of the built web UI, or its page for any other path. Cache hits return synchronously; misses read asynchronously without blocking Electron's main thread. */
+export function serveSpa(webDir: string, url: URL): Response | Promise<Response> {
   const file = normalize(join(webDir, url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname)));
   const inDir = file.startsWith(webDir + sep);
   const cached = inDir ? spaCache.get(file) : undefined;
@@ -161,10 +162,14 @@ export function serveSpa(webDir: string, url: URL): Response {
       headers: { "Content-Type": cached.contentType, "Cache-Control": cached.cacheControl },
     });
   }
-  const st = inDir ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  return serveSpaMiss(webDir, file, inDir);
+}
+
+async function serveSpaMiss(webDir: string, file: string, inDir: boolean): Promise<Response> {
+  const st = inDir ? await stat(file).catch(() => undefined) : undefined;
   const inside = Boolean(st?.isFile());
   const path = inside ? file : join(webDir, "index.html");
-  const targetSt = inside ? st : statSync(path, { throwIfNoEntry: false });
+  const targetSt = inside ? st : await stat(path).catch(() => undefined);
   if (!targetSt?.isFile()) return text(404, "web UI not built (pnpm build)");
   const hit = spaCache.get(path);
   if (hit && hit.mtimeMs === targetSt.mtimeMs && hit.size === targetSt.size) {
@@ -174,7 +179,7 @@ export function serveSpa(webDir: string, url: URL): Response {
   }
   const hashed = Boolean(inside && path.startsWith(join(webDir, "assets") + sep));
   const entry: SpaEntry = {
-    bytes: readFileSync(path) as Uint8Array<ArrayBuffer>,
+    bytes: (await readFile(path)) as Uint8Array<ArrayBuffer>,
     contentType: SPA_MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
     cacheControl: hashed ? "private, max-age=31536000, immutable" : "no-cache",
     mtimeMs: targetSt.mtimeMs,
@@ -189,6 +194,29 @@ export function serveSpa(webDir: string, url: URL): Response {
 }
 
 export type FetchHandler = (req: Request) => Promise<Response>;
+
+/** Direct binary chunk response when `offset` and `length` query parameters are present; `null` otherwise. */
+async function chunkResponse(app: App, url: URL, ref: AssetRef, localOnly = false): Promise<Response | null> {
+  const offsetParam = url.searchParams.get("offset");
+  const lengthParam = url.searchParams.get("length");
+  if (offsetParam === null || lengthParam === null) return null;
+  const offset = Number(offsetParam);
+  const length = Number(lengthParam);
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0)
+    return text(400, "offset and length must be non-negative integers");
+  const a = await app.readAssetChunk(ref, offset, Math.min(length, MAX_FILE), localOnly);
+  const ver = url.searchParams.get("version");
+  if (ver !== null && ver !== a.version) return text(409, "the file changed while it was read");
+  return new Response(a.bytes as Uint8Array<ArrayBuffer>, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Elabox-Size": String(a.size),
+      "X-Elabox-Version": a.version,
+    },
+  });
+}
 
 /** Every route, no session check: for trusted GUI callers authenticated by the transport (in-process Electron, cookie-gated loopback). */
 export function fetchHandler(app: App, webDir: string): FetchHandler {
@@ -227,6 +255,8 @@ export function fetchHandler(app: App, webDir: string): FetchHandler {
       }
       if (url.pathname === "/asset") {
         const path = url.searchParams.get("path") ?? "";
+        const chunk = await chunkResponse(app, url, { path });
+        if (chunk) return chunk;
         const max = url.searchParams.has("max") ? Number(url.searchParams.get("max")) : undefined;
         try {
           return attachment(req, path, await app.readVisibleAsset(path, max), "no-store");
@@ -239,14 +269,19 @@ export function fetchHandler(app: App, webDir: string): FetchHandler {
       if (rev) {
         const item = app.reviewAsset(rev[1]!, Number(rev[2]));
         if (!item) return text(404, "review asset expired");
+        const chunk = await chunkResponse(app, url, { reviewId: rev[1]!, slotId: Number(rev[2]) });
+        if (chunk) return chunk;
         return attachment(req, item.realName, item.bytes, "no-store");
       }
       const up = /^\/remote-upload\/(experiments|items)\/(\d+)\/(\d+)$/.exec(url.pathname);
       if (up) {
         try {
           const [type, id, uploadId] = [up[1] as EntityType, Number(up[2]), Number(up[3])];
-          if (url.searchParams.get("local") === "1") {
-            const f = app.localUpload(type, id, uploadId);
+          const localOnly = url.searchParams.get("local") === "1";
+          const chunk = await chunkResponse(app, url, { entityType: type, id, uploadId }, localOnly);
+          if (chunk) return chunk;
+          if (localOnly) {
+            const f = await app.localUpload(type, id, uploadId);
             return f ? attachment(req, f.realName, f.bytes, "private, max-age=300") : text(404, "not cached");
           }
           const f = await app.uploadFile(type, id, uploadId);

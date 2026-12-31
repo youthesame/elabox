@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { chmod, lstat, readFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import type { EntityType } from "@elabox/protocol";
 import { sha256 } from "./util.ts";
@@ -60,6 +61,21 @@ export class OfflineFiles {
       const bytes = readFileSync(path);
       if (sha256(bytes) !== sha) return null;
       if ((st.mode & 0o777) !== 0o444) chmodSync(path, 0o444);
+      return { bytes, path };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Async counterpart of `read()` so large offline attachments never block Electron's main thread. */
+  async readAsync(kind: OfflineKind, t: EntityType, id: number, uploadId: number, ext: string, sha: string) {
+    const path = this.path(kind, t, id, uploadId, ext);
+    try {
+      const st = await lstat(path);
+      if (!st.isFile()) return null;
+      const bytes = await readFile(path);
+      if (sha256(bytes) !== sha) return null;
+      if ((st.mode & 0o777) !== 0o444) await chmod(path, 0o444);
       return { bytes, path };
     } catch {
       return null;

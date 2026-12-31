@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadKatex } from "../src/katex.ts";
 import type { SaveResult } from "@elabox/protocol";
 import { compile, resolveRef } from "@elabox/notemd";
 import { activeCandidates, buildLibrary } from "../src/library.ts";
@@ -58,6 +59,7 @@ describe("workspace paths", () => {
 });
 
 describe("math in a text being read", () => {
+  beforeAll(() => loadKatex());
   const read = (md: string) => renderMath(compile(md, "").template);
 
   it("draws inline and display TeX as MathML, without a script", () => {

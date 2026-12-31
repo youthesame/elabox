@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AssetRef, OfficeSheet, OfficeView } from "@elabox/protocol";
-import { useNear } from "./Pdf.tsx";
+import { useNear } from "./near.ts";
 import { Grid, InsertPage, Loading, Unreadable, openPicture, touches } from "./Previews.tsx";
 import { bytesOf, rpc } from "./rpc.ts";
 import { useRefresh } from "./ui.tsx";

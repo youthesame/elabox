@@ -17,8 +17,7 @@ import {
   type Paired,
   type SessionState,
 } from "./remote.ts";
-import { forgetStructures } from "./Molecule.tsx";
-import { closedTransport, desktop, forgetThumbs, setTransport } from "./rpc.ts";
+import { closedTransport, desktop, forgetDowngraded, forgetThumbs, setTransport } from "./rpc.ts";
 import { AccessCtx, Icon, StorageCtx, ThemeCtx, isEnter, useLocaleChoice, useThemeChoice } from "./ui.tsx";
 import { tr, trError, useLocale } from "./i18n.ts";
 
@@ -212,7 +211,7 @@ export function RemoteApp({ to }: { to: Host | typeof TAILNET }) {
   useEffect(() => {
     if (access !== "read") return;
     forgetThumbs();
-    forgetStructures();
+    forgetDowngraded();
   }, [access]);
   const viewer = phase.k === "session" && (phase.paired || conn === "online") && conn !== "denied";
   useEffect(() => {

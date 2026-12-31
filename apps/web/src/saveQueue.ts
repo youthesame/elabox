@@ -21,6 +21,10 @@ export interface SaveState {
 export interface SaveIo {
   /** The exact text a save would write now. */
   live: () => string;
+  /** Optional O(1) hint: true when the live doc definitely differs in size from the last saved/adopted doc (skips per-keystroke serialization while already dirty). */
+  fastDirty?: () => boolean;
+  /** Called whenever a version becomes the saved baseline (adopt or write success) with its exact saved text. */
+  onSaved?: (savedText: string) => void;
   write: (text: string, openSha256: string) => Promise<SaveResult>;
   read: () => Promise<Disk>;
   /** Replace the editor content with disk text. */
@@ -77,8 +81,10 @@ export function createSaveQueue(io: SaveIo) {
       }
       try {
         const r = await io.write(text, saved.sha256);
-        if (r.ok) saved = { text, sha256: r.sha256 };
-        else {
+        if (r.ok) {
+          saved = { text, sha256: r.sha256 };
+          io.onSaved?.(text);
+        } else {
           const d = { text: r.conflict.diskText, sha256: r.conflict.diskSha256 };
           if (d.text !== lost && d.text !== text) {
             conflict = d;
@@ -113,7 +119,7 @@ export function createSaveQueue(io: SaveIo) {
   /** Something was (or may have been) edited: report it at once and restart the auto-save countdown. */
   const touch = () => {
     clearTimeout(timer);
-    const d = dirty();
+    const d = last?.dirty && io.fastDirty?.() ? true : dirty();
     if (!conflict && !composing && !paused && d) timer = setTimeout(() => void flush(), AUTOSAVE_MS);
     notify(d);
   };
@@ -123,6 +129,7 @@ export function createSaveQueue(io: SaveIo) {
     clearTimeout(timer);
     io.load(d.text);
     saved = d;
+    io.onSaved?.(d.text);
     conflict = error = lost = null;
     notify();
   };

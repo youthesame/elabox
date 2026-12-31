@@ -310,7 +310,6 @@ export function NotePane({
           {note ? (
             <NoteSections
               path={path}
-              sha256={note.sha256}
               files={(meta.attachments ?? []).map((a) => joinPath(dirName(path), a))}
               entity={entity}
               explicitLinks={meta.links ?? []}

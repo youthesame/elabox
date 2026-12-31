@@ -32,7 +32,15 @@ import {
   type Quaternion,
 } from "./crystal.ts";
 import { FigureCtx, Loading, Unreadable, useVersion } from "./Previews.tsx";
-import { MAX_THUMB, bytesOf, decodeText, onTransport, readBytes } from "./rpc.ts";
+import {
+  MAX_HOST_STRUCTURE_THUMB,
+  MAX_THUMB,
+  bytesOf,
+  decodeText,
+  onDowngrade,
+  onTransport,
+  readBytes,
+} from "./rpc.ts";
 import { Icon, IconButton, Segmented, toast, useAccess } from "./ui.tsx";
 import { tr } from "./i18n.ts";
 
@@ -176,7 +184,7 @@ function drawThumb(lib: Lib, v: GLViewer, frame: Frame, volume: Loaded["volume"]
 }
 
 /** The largest structure a card draws. */
-export const useMaxThumb = () => (useAccess() === "host" ? 5 * MB : MAX_THUMB);
+export const useMaxThumb = () => (useAccess() === "host" ? MAX_HOST_STRUCTURE_THUMB : MAX_THUMB);
 const MAX_KEPT = 24;
 const readInTurn = limiter(3);
 /** The files drawn last, the latest at the end. */
@@ -192,6 +200,7 @@ export const forgetStructures = () => {
   genListeners.forEach((f) => f());
 };
 onTransport(forgetStructures);
+onDowngrade(forgetStructures);
 
 class Stale extends Error {}
 

@@ -202,7 +202,7 @@ export function createAssets(d: AssetsDeps) {
     const key = `${entityType}/${id}/${uploadId}`;
     if (localOnly) listedUpload(entityType, id, uploadId);
     if (reading?.key !== key) {
-      const held = localOnly ? heldUpload(entityType, id, uploadId) : null;
+      const held = localOnly ? await heldUploadAsync(entityType, id, uploadId) : null;
       if (localOnly && !held) throw new Error("この添付ファイルは手元に保存されていません。");
       dropReading();
       reading = {
@@ -264,7 +264,7 @@ export function createAssets(d: AssetsDeps) {
       return peekFile(name, size, async (offset, length) => Buffer.from((await readAsset(p, offset, length)).bytes));
     }
     const { real_name: name, filesize: size } = listedUpload(p.entityType, p.id, p.uploadId);
-    const held = size <= MAX_PEEK ? heldUpload(p.entityType, p.id, p.uploadId)?.bytes : null;
+    const held = size <= MAX_PEEK ? (await heldUploadAsync(p.entityType, p.id, p.uploadId))?.bytes : null;
     return peekFile(
       name,
       size,
@@ -282,12 +282,13 @@ export function createAssets(d: AssetsDeps) {
     scoped.pinFiles(t, id).find((f) => f.uploadId === uploadId);
 
   /** An upload from `pins/` or `cache/`, if it is there. */
-  function heldUpload(t: EntityType, id: number, uploadId: number): LocalUpload | null {
+  async function heldUploadAsync(t: EntityType, id: number, uploadId: number): Promise<LocalUpload | null> {
     const pf = pinFile(t, id, uploadId);
-    const pinned = pf && offline.read("pins", t, id, uploadId, pf.ext, pf.sha256);
+    const pinned = pf && (await offline.readAsync("pins", t, id, uploadId, pf.ext, pf.sha256));
     if (pf && pinned) return { ...pinned, realName: pf.realName, sha256: pf.sha256, pinned: true };
     const known = index.upload(t, id, uploadId);
-    const cached = known && offline.read("cache", t, id, uploadId, attachmentExt(known.real_name), known.hash);
+    const cached =
+      known && (await offline.readAsync("cache", t, id, uploadId, attachmentExt(known.real_name), known.hash));
     return known && cached ? { ...cached, realName: known.real_name, sha256: known.hash, pinned: false } : null;
   }
 
@@ -301,7 +302,7 @@ export function createAssets(d: AssetsDeps) {
     const t = assertEntityType(rawType);
     const id = assertId(rawId);
     assertId(uploadId, "uploadId");
-    const held = heldUpload(t, id, uploadId);
+    const held = await heldUploadAsync(t, id, uploadId);
     if (held) return held;
     const pf = pinFile(t, id, uploadId);
     try {
@@ -360,7 +361,7 @@ export function createAssets(d: AssetsDeps) {
     let added = false;
     for (const u of e.uploads ?? []) {
       if (closed) return;
-      if (u.filesize > AUTO_PIN_MAX_BYTES || heldUpload(t, e.id, u.id)) continue;
+      if (u.filesize > AUTO_PIN_MAX_BYTES || (await heldUploadAsync(t, e.id, u.id))) continue;
       await uploadFile(t, e.id, u.id, true).then(
         () => (added = true),
         () => {},
@@ -485,9 +486,10 @@ export function createAssets(d: AssetsDeps) {
     dropPuts,
     download,
     uploadFile,
-    localUpload: (entityType: EntityType, id: number, uploadId: number) => {
+    readAsset,
+    localUpload: async (entityType: EntityType, id: number, uploadId: number) => {
       listedUpload(entityType, id, uploadId);
-      return heldUpload(entityType, id, uploadId);
+      return heldUploadAsync(entityType, id, uploadId);
     },
     cacheUploads,
     belongsTo,
