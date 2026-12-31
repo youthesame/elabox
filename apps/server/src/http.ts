@@ -140,18 +140,51 @@ function events(app: App, req: Request, onOpen: () => void, onClose: () => void)
   return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
 }
 
+interface SpaEntry {
+  bytes: Uint8Array<ArrayBuffer>;
+  contentType: string;
+  cacheControl: string;
+  mtimeMs: number;
+  size: number;
+  hashed: boolean;
+}
+const spaCache = new Map<string, SpaEntry>();
+const SPA_CACHE_MAX = 256;
+
 /** A file of the built web UI, or its page for any other path. */
 export function serveSpa(webDir: string, url: URL): Response {
   const file = normalize(join(webDir, url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname)));
-  const inside = file.startsWith(webDir + sep) && statSync(file, { throwIfNoEntry: false })?.isFile();
+  const inDir = file.startsWith(webDir + sep);
+  const cached = inDir ? spaCache.get(file) : undefined;
+  if (cached?.hashed) {
+    return new Response(cached.bytes, {
+      headers: { "Content-Type": cached.contentType, "Cache-Control": cached.cacheControl },
+    });
+  }
+  const st = inDir ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  const inside = Boolean(st?.isFile());
   const path = inside ? file : join(webDir, "index.html");
-  if (!existsSync(path)) return text(404, "web UI not built (pnpm build)");
+  const targetSt = inside ? st : statSync(path, { throwIfNoEntry: false });
+  if (!targetSt?.isFile()) return text(404, "web UI not built (pnpm build)");
+  const hit = spaCache.get(path);
+  if (hit && hit.mtimeMs === targetSt.mtimeMs && hit.size === targetSt.size) {
+    return new Response(hit.bytes, {
+      headers: { "Content-Type": hit.contentType, "Cache-Control": hit.cacheControl },
+    });
+  }
   const hashed = Boolean(inside && path.startsWith(join(webDir, "assets") + sep));
-  return new Response(readFileSync(path), {
-    headers: {
-      "Content-Type": SPA_MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
-      "Cache-Control": hashed ? "private, max-age=31536000, immutable" : "no-cache",
-    },
+  const entry: SpaEntry = {
+    bytes: readFileSync(path) as Uint8Array<ArrayBuffer>,
+    contentType: SPA_MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+    cacheControl: hashed ? "private, max-age=31536000, immutable" : "no-cache",
+    mtimeMs: targetSt.mtimeMs,
+    size: targetSt.size,
+    hashed,
+  };
+  if (spaCache.size >= SPA_CACHE_MAX) spaCache.clear();
+  spaCache.set(path, entry);
+  return new Response(entry.bytes, {
+    headers: { "Content-Type": entry.contentType, "Cache-Control": entry.cacheControl },
   });
 }
 

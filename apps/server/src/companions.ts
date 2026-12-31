@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, posix } from "node:path";
@@ -14,20 +14,40 @@ const withoutSecrets = (source: NodeJS.ProcessEnv = process.env): NodeJS.Process
 };
 
 let pathCache: string | undefined;
+let pathPromise: Promise<string> | undefined;
 
-export function loginPath(): string {
-  if (pathCache !== undefined) return pathCache;
+function mergePath(shellOut: string): string {
   const parts = (process.env.PATH ?? "").split(delimiter);
   if (process.platform !== "win32") {
-    const r = spawnSync(process.env.SHELL || "/bin/zsh", ["-ilc", `printf '%s' "$PATH"`], {
-      encoding: "utf8",
-      timeout: 3000,
-      env: withoutSecrets(),
-    });
-    parts.unshift(...(r.stdout?.split("\n").at(-1) ?? "").split(delimiter));
+    parts.unshift(...(shellOut.split("\n").at(-1) ?? "").split(delimiter));
     parts.push(join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin");
   }
   return (pathCache = [...new Set(parts.filter(Boolean))].join(delimiter));
+}
+
+export function loginPath(): string {
+  if (pathCache !== undefined) return pathCache;
+  if (process.platform === "win32") return mergePath("");
+  const r = spawnSync(process.env.SHELL || "/bin/zsh", ["-ilc", `printf '%s' "$PATH"`], {
+    encoding: "utf8",
+    timeout: 3000,
+    env: withoutSecrets(),
+  });
+  return mergePath(r.stdout ?? "");
+}
+
+/** Non-blocking version of `loginPath()` so probing PATH never stalls the Electron main thread. */
+export function loginPathAsync(): Promise<string> {
+  if (pathCache !== undefined) return Promise.resolve(pathCache);
+  if (process.platform === "win32") return Promise.resolve(mergePath(""));
+  return (pathPromise ??= new Promise<string>((resolve) => {
+    execFile(
+      process.env.SHELL || "/bin/zsh",
+      ["-ilc", `printf '%s' "$PATH"`],
+      { encoding: "utf8", timeout: 3000, env: withoutSecrets() },
+      (_err, stdout) => resolve(mergePath(stdout ?? "")),
+    );
+  }));
 }
 
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -195,6 +215,11 @@ export function detectCompanions(workspace: string, opts?: CompanionEnv): Compan
   }));
 }
 
+export async function detectCompanionsAsync(workspace: string, opts?: CompanionEnv): Promise<CompanionApp[]> {
+  if (!opts?.which) await loginPathAsync();
+  return detectCompanions(workspace, opts);
+}
+
 export function resolveCompanionLaunch(id: ExternalAppId, workspace: string, opts?: CompanionEnv): Launcher | null {
   const env = resolveEnv(opts);
   const def = APPS.find((a) => a.id === id);
@@ -202,6 +227,7 @@ export function resolveCompanionLaunch(id: ExternalAppId, workspace: string, opt
 }
 
 export async function launchCompanion(id: ExternalAppId, workspace: string, opts?: CompanionEnv): Promise<void> {
+  if (!opts?.which) await loginPathAsync();
   const platform = opts?.platform ?? process.platform;
   const def = APPS.find((a) => a.id === id);
   if (!def) throw new Error(`unknown app ${id}`);

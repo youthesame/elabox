@@ -44,8 +44,18 @@ export type Target = RecordRef | FileTarget;
 export const fileAt = (path: string): FileTarget => ({ file: { path }, name: baseName(path) });
 export const targetKey = (t: Target) =>
   "file" in t ? `file:${JSON.stringify(t.file)}` : "path" in t ? (t.history ? "history:" : "") + t.path : remoteKey(t);
-export const sameTarget = (a: Target | null, b: Target | null) =>
-  a !== null && b !== null && targetKey(a) === targetKey(b);
+export function sameTarget(a: Target | null, b: Target | null): boolean {
+  if (a === b) return a !== null;
+  if (a === null || b === null) return false;
+  if ("path" in a) return "path" in b && a.path === b.path && Boolean(a.history) === Boolean(b.history);
+  if ("entityType" in a) return "entityType" in b && a.entityType === b.entityType && a.id === b.id;
+  if (!("file" in b)) return false;
+  const fa = a.file;
+  const fb = b.file;
+  if ("path" in fa) return "path" in fb && fa.path === fb.path;
+  if ("reviewId" in fa) return "reviewId" in fb && fa.reviewId === fb.reviewId && fa.slotId === fb.slotId;
+  return "uploadId" in fb && fa.entityType === fb.entityType && fa.id === fb.id && fa.uploadId === fb.uploadId;
+}
 
 export interface Item {
   entityType: EntityType;
@@ -105,6 +115,17 @@ export const noteTitle = (n: NoteSummary) =>
   n.title === stem(n.path) && /^\d{4}-\d\d-\d\d(-\d+)?$/.test(n.title) ? "" : n.title;
 
 /** Every note and entry once, newest first. A local note stands for its entry. */
+const svDateFmt = new Intl.DateTimeFormat("sv-SE", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+const cmpAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function buildLibrary(
   notes: NoteSummary[],
   remote: RemoteSummary[],
@@ -113,9 +134,13 @@ export function buildLibrary(
   user: string | null = null,
   utcOffset?: number,
 ): Item[] {
+  const statusMap: Record<EntityType, Map<string, string | null>> = {
+    experiments: new Map((statuses.experiments ?? []).map((s) => [s.title, s.color ?? null])),
+    items: new Map((statuses.items ?? []).map((s) => [s.title, s.color ?? null])),
+  };
   const status = (type: EntityType, title: string | null | undefined) => ({
     statusTitle: title ?? null,
-    statusColor: statuses[type]?.find((s) => s.title === title)?.color ?? null,
+    statusColor: title ? (statusMap[type].get(title) ?? null) : null,
   });
   const entries = new Map(remote.map((r) => [remoteKey(r), r]));
   const local = (n: NoteSummary): Item => {
@@ -125,7 +150,9 @@ export function buildLibrary(
     const at =
       utcOffset !== undefined && !Number.isNaN(ms)
         ? wallOn({ utcOffset }, ms)
-        : new Date(n.modifiedAt).toLocaleString("sv-SE");
+        : Number.isNaN(ms)
+          ? n.modifiedAt
+          : svDateFmt.format(ms);
     return {
       entityType: n.entityType,
       target: { path: n.path },
@@ -146,7 +173,8 @@ export function buildLibrary(
     };
   };
   const items = notes.map(local);
-  const bound = new Set(items.flatMap((i) => (i.entity ? remoteKey(i.entity) : [])));
+  const bound = new Set<string>();
+  for (const i of items) if (i.entity) bound.add(remoteKey(i.entity));
   for (const r of remote) {
     if (bound.has(remoteKey(r))) continue;
     items.push({
@@ -168,7 +196,7 @@ export function buildLibrary(
       status: null,
     });
   }
-  return items.sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at));
+  return items.sort((a, b) => cmpAscii(b.date, a.date) || cmpAscii(b.at, a.at));
 }
 
 /** A published note whose latest edits are not in eLabFTW yet. */
@@ -176,19 +204,19 @@ export const unsynced = (i: Item) => i.entity !== null && i.status !== null && i
 
 /** Deterministic tie-breaker independent of `modifiedAt`, so same-day autosaves never reorder rows. */
 export const stableOrder = (a: Item, b: Item) =>
-  b.date.localeCompare(a.date) ||
+  cmpAscii(b.date, a.date) ||
   (a.entity && b.entity && a.entity.entityType === b.entity.entityType
     ? a.entity.id - b.entity.id
-    : targetKey(a.target).localeCompare(targetKey(b.target)));
+    : cmpAscii(targetKey(a.target), targetKey(b.target)));
 
 const ACTIVE_DAYS = 14;
 const CANDIDATES = 12;
 /** One's own experiments touched in the last two weeks: whichever of them has something left to do is in progress. */
 export function activeCandidates(items: Item[], now = new Date()): Item[] {
-  const since = new Date(now.getTime() - ACTIVE_DAYS * 86_400_000).toLocaleString("sv-SE");
+  const since = svDateFmt.format(now.getTime() - ACTIVE_DAYS * 86_400_000);
   return items
     .filter((i) => i.entityType === "experiments" && i.own && !i.locked && i.at >= since)
-    .toSorted((a, b) => b.at.slice(0, 10).localeCompare(a.at.slice(0, 10)) || stableOrder(a, b)) // by day + stable key: typing moves nothing
+    .toSorted((a, b) => cmpAscii(b.at.slice(0, 10), a.at.slice(0, 10)) || stableOrder(a, b)) // by day + stable key: typing moves nothing
     .slice(0, CANDIDATES);
 }
 
@@ -226,14 +254,16 @@ interface Sort {
   /** What is compared; rows without it come last. */
   by: (i: Item) => string | number | null | undefined;
   desc?: boolean;
+  /** ISO date/timestamp strings sort identically under ASCII code-point order without ICU overhead. */
+  ascii?: true;
   /** Heading of a row: by what it is sorted, or by the day of that. Without it the list is one. */
   group?: "name" | "day";
 }
 export const SORTS: Record<SortId, Sort> = {
-  date: { label: ["日付が新しい順", "Newest first"], by: (i) => i.date, desc: true, group: "day" },
-  dateAsc: { label: ["日付が古い順", "Oldest first"], by: (i) => i.date, group: "day" },
-  modified: { label: ["更新が新しい順", "Last updated first"], by: (i) => i.at, desc: true, group: "day" },
-  modifiedAsc: { label: ["更新が古い順", "Last updated last"], by: (i) => i.at, group: "day" },
+  date: { label: ["日付が新しい順", "Newest first"], by: (i) => i.date, desc: true, ascii: true, group: "day" },
+  dateAsc: { label: ["日付が古い順", "Oldest first"], by: (i) => i.date, ascii: true, group: "day" },
+  modified: { label: ["更新が新しい順", "Last updated first"], by: (i) => i.at, desc: true, ascii: true, group: "day" },
+  modifiedAsc: { label: ["更新が古い順", "Last updated last"], by: (i) => i.at, ascii: true, group: "day" },
   status: { label: ["ステータス順", "By status"], by: (i) => i.statusTitle, group: "name" },
   statusDesc: {
     label: ["ステータスの逆順", "By status, reversed"],
@@ -261,11 +291,12 @@ export const DEFAULT_SORT: Record<Place, SortId> = { own: "date", team: "date", 
 const ja = new Intl.Collator("ja");
 /** Rows in the order of `sort`; equal ones stay newest first. */
 export function sortItems(items: Item[], sort: SortId): Item[] {
-  const { by, desc } = SORTS[sort];
+  const { by, desc, ascii } = SORTS[sort];
   return items.toSorted((a, b) => {
     const [x, y] = [by(a) ?? null, by(b) ?? null];
     if (x === null || y === null) return Number(x === null) - Number(y === null);
-    const d = typeof x === "number" ? x - Number(y) : ja.compare(x, String(y));
+    if (x === y) return 0;
+    const d = typeof x === "number" ? x - Number(y) : ascii ? cmpAscii(x, String(y)) : ja.compare(x, String(y));
     return desc ? -d : d;
   });
 }
@@ -327,17 +358,30 @@ export const toggleFilter = (filters: Filter[], f: Filter): Filter[] =>
     ? filters.filter((x) => !sameFilter(f)(x))
     : [...filters.filter((x) => f.facet !== "saved" || x.facet !== "saved"), f];
 /** Every facet filtered by must have one of the chosen values. */
-export const passes = (i: Item, filters: Filter[]) =>
-  filters.every(({ facet }) => FACETS[facet].of(i).some((v) => v !== null && hasFilter(filters, { facet, value: v })));
+export function passes(i: Item, filters: Filter[]): boolean {
+  if (filters.length === 0) return true;
+  return filters.every(({ facet }) =>
+    FACETS[facet].of(i).some((v) => v !== null && hasFilter(filters, { facet, value: v })),
+  );
+}
 
 /** The values of `facet` and how many of `items` each would show, next to the filters on the other facets; most first. */
 export function facetCounts(items: Item[], filters: Filter[], facet: Facet): [string, number][] {
   const others = filters.filter((f) => f.facet !== facet);
   // a value that is filtered by stays, so that it can be taken away
   const counts = new Map(filters.filter((f) => f.facet === facet).map((f) => [f.value, 0]));
-  for (const i of items)
-    if (passes(i, others))
-      for (const v of new Set(FACETS[facet].of(i))) if (v !== null) counts.set(v, (counts.get(v) ?? 0) + 1);
+  const ofFacet = FACETS[facet].of;
+  const checkOthers = others.length > 0;
+  for (const i of items) {
+    if (checkOthers && !passes(i, others)) continue;
+    const vals = ofFacet(i);
+    if (vals.length === 1) {
+      const v = vals[0];
+      if (v !== null && v !== undefined) counts.set(v, (counts.get(v) ?? 0) + 1);
+    } else if (vals.length > 1) {
+      for (const v of new Set(vals)) if (v !== null) counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
+  }
   return [...counts].sort(([a, n], [b, m]) => m - n || ja.compare(a, b));
 }
 
@@ -393,16 +437,44 @@ export function backlinks(entry: RemoteRef, e: ElabEntity | undefined, notes: No
   return [...remote, ...local];
 }
 
-export const matches = (i: Item, q: string) =>
-  [i.title, i.entity && `#${i.entity.id}`, i.author, i.category, ...i.tags.map((t) => `#${t}`)].some((x) =>
-    x?.toLowerCase().includes(q.toLowerCase()),
+const searchHaystack = new WeakMap<Item, string>();
+function haystackOf(i: Item): string {
+  let s = searchHaystack.get(i);
+  if (s === undefined) {
+    const parts = [i.title, i.entity ? `#${i.entity.id}` : "", i.author ?? "", i.category ?? ""];
+    for (let k = 0; k < i.tags.length; k++) parts.push(`#${i.tags[k]!}`);
+    s = parts.join("\0").toLowerCase();
+    searchHaystack.set(i, s);
+  }
+  return s;
+}
+
+export function matches(i: Item, q: string): boolean {
+  const needle = q.toLowerCase();
+  if (!needle) return true;
+  if (!needle.includes("\0")) return haystackOf(i).includes(needle);
+  return [i.title, i.entity && `#${i.entity.id}`, i.author, i.category, ...i.tags.map((t) => `#${t}`)].some((x) =>
+    x?.toLowerCase().includes(needle),
   );
+}
 
 // ---------- how values read ----------
 
-export const shortDate = (d: string, now = new Date()) => {
+let cachedYear = 0;
+let cachedYearAt = 0;
+function currentYear(): number {
+  const now = Date.now();
+  if (now - cachedYearAt > 60_000) {
+    cachedYear = new Date(now).getFullYear();
+    cachedYearAt = now;
+  }
+  return cachedYear;
+}
+
+export const shortDate = (d: string, now?: Date) => {
   const [y, m, day] = d.split("-");
-  return dayText(Number(day), Number(m), Number(y) === now.getFullYear() ? undefined : Number(y));
+  const year = now ? now.getFullYear() : currentYear();
+  return dayText(Number(day), Number(m), Number(y) === year ? undefined : Number(y));
 };
 
 export const WHO: Record<VisibilityLevel, Words> = {

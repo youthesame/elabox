@@ -352,15 +352,33 @@ const EmptyLine = Extension.create({
   },
 });
 
-/** The one contiguous link that is all of a paragraph. */
-function loneLink(p: PMNode): string | null {
-  if (p.type.name !== "paragraph" || p.childCount === 0) return null;
-  const hrefs = new Set<string | null>();
-  p.forEach((n) => {
-    const link = n.isText ? n.marks.find((m) => m.type.name === "link") : undefined;
-    hrefs.add(link ? String(link.attrs.href) : null);
-  });
-  return hrefs.size === 1 ? [...hrefs][0]! : null;
+/** The one contiguous link that is all of a paragraph (cached per immutable PMNode). */
+const bookmarkInfoCache = new WeakMap<PMNode, { href: string; className: string } | null>();
+function bookmarkInfo(p: PMNode): { href: string; className: string } | null {
+  const cached = bookmarkInfoCache.get(p);
+  if (cached !== undefined) return cached;
+  let info: { href: string; className: string } | null = null;
+  if (p.type.name === "paragraph" && p.childCount > 0) {
+    let onlyHref: string | null | undefined;
+    let ok = true;
+    p.forEach((n) => {
+      if (!ok) return;
+      const link = n.isText ? n.marks.find((m) => m.type.name === "link") : undefined;
+      if (!link) {
+        ok = false;
+        return;
+      }
+      const h = String(link.attrs.href);
+      if (onlyHref === undefined) onlyHref = h;
+      else if (onlyHref !== h) ok = false;
+    });
+    if (ok && onlyHref) {
+      const className = bookmarkClass(onlyHref, p.textContent);
+      if (className) info = { href: onlyHref, className };
+    }
+  }
+  bookmarkInfoCache.set(p, info);
+  return info;
 }
 
 /** A transaction that carries it asks `ui.bookmark.on` anew. */
@@ -375,15 +393,14 @@ const Bookmarks = Extension.create<UiOptions>({
       if (!bookmark.on()) return DecorationSet.empty;
       const all: Decoration[] = [];
       doc.forEach((p, pos) => {
-        const href = loneLink(p);
-        const className = href && bookmarkClass(href, p.textContent);
-        if (!className) return;
+        const info = bookmarkInfo(p);
+        if (!info) return;
         const end = pos + p.nodeSize;
         all.push(
-          Decoration.node(pos, end, { class: className }),
-          Decoration.widget(end - 1, () => bookmark.add(href), {
+          Decoration.node(pos, end, { class: info.className }),
+          Decoration.widget(end - 1, () => bookmark.add(info.href), {
             side: 1,
-            key: `bookmark ${href}`,
+            key: `bookmark ${info.href}`,
             ignoreSelection: true,
             stopEvent: () => true,
             destroy: bookmark.drop,

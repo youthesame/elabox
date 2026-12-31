@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import type { Card } from "@elabox/protocol";
 import { useCards } from "./cards.ts";
 import { idOf, shortDate, type RecordRef } from "./library.ts";
+import { observeNear } from "./Pdf.tsx";
 import { Hit, RowTitle, Signs, StatusDot, attention, rowClass, type RowProps } from "./rows.tsx";
 import { Facts } from "./PeekCard.tsx";
 import { AssetImage } from "./Previews.tsx";
@@ -15,12 +16,10 @@ function Seen({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
-    if (seen) return;
-    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setSeen(true), {
-      rootMargin: "200px",
+    if (seen || typeof IntersectionObserver === "undefined") return;
+    return observeNear(ref.current!, null, "200px", (v) => {
+      if (v) setSeen(true);
     });
-    io.observe(ref.current!);
-    return () => io.disconnect();
   }, [seen]);
   return (
     <div ref={ref} className="face">

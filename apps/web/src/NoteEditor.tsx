@@ -116,15 +116,22 @@ interface Before {
   text: string;
 }
 
-/** What the links and figures in the text point to, in order. */
+/** What the links and figures in the text point to, in order (memoized per immutable ProseMirror doc). */
+const docHrefs = new WeakMap<PMNode, string[]>();
 function hrefs(doc: PMNode): string[] {
+  const hit = docHrefs.get(doc);
+  if (hit) return hit;
   const out = new Set<string>();
   doc.descendants((n) => {
     if (n.type.name === "figure") out.add(String(n.attrs.src));
     for (const m of n.marks) if (m.type.name === "link") out.add(String(m.attrs.href));
   });
-  return [...out];
+  const arr = [...out];
+  docHrefs.set(doc, arr);
+  return arr;
 }
+const sameStrings = (a: string[], b: string[] | null) =>
+  b !== null && (a === b || (a.length === b.length && a.every((x, i) => x === b[i])));
 
 /** Pasting nothing but the identifier of a paper links it; code and math keep it as it is. */
 function pastePaper(state: DocState, text: string): Transaction | null {
@@ -328,7 +335,11 @@ export function NoteEditor({
   const locale = useLocale();
   // an empty step: what is drawn over the text asks again, and neither the text nor its history changes
   useEffect(() => editor.view.dispatch(editor.state.tr.setMeta(bookmarksKey, cardLinks)), [editor, cardLinks, locale]);
-  const inText = useEditorState({ editor, selector: ({ editor }) => hrefs(editor.state.doc) });
+  const inText = useEditorState({
+    editor,
+    selector: ({ editor }) => hrefs(editor.state.doc),
+    equalityFn: sameStrings,
+  });
   /** What is known of the results next to each note, from when it was first opened here. */
   const [fresh, setFresh] = usePersisted<Record<string, Known>>("elabox.fresh", {});
   const base = useRef<Base>({ front: "", loaded: null });
@@ -401,14 +412,19 @@ export function NoteEditor({
     },
     [docs],
   );
-  /** The exact text a save would write now. */
+  /** The exact text a save would write now (memoized per immutable doc + frontmatter). */
+  const serializedCache = useRef(new WeakMap<PMNode, { loaded: Loaded; body: string }>()).current;
   const current = useCallback(() => {
     const b = base.current;
-    const loaded = docs.find((d) => d.doc.eq(editor.state.doc))?.loaded ?? b.loaded;
+    const doc = editor.state.doc;
+    const loaded =
+      docs.find((d) => d.doc === doc || (d.doc.content.size === doc.content.size && d.doc.eq(doc)))?.loaded ?? b.loaded;
     if (modeRef.current === "raw" || !loaded) return rawRef.current;
-    const body = serialize(loaded, editor.state.doc);
+    const hit = serializedCache.get(doc);
+    const body = hit && hit.loaded === loaded ? hit.body : serialize(loaded, doc);
+    if (!hit || hit.loaded !== loaded) serializedCache.set(doc, { loaded, body });
     return b.front && body && !b.front.endsWith("\n") ? `${b.front}\n${body}` : b.front + body;
-  }, [docs, editor]);
+  }, [docs, editor, serializedCache]);
 
   const replaceFront = useCallback(
     (next: string) => {

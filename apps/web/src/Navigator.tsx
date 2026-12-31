@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { Card, RpcResult, SearchHit } from "@elabox/protocol";
 import { useCards } from "./cards.ts";
 import { Gallery } from "./Gallery.tsx";
@@ -16,7 +16,6 @@ import {
   matches,
   passes,
   remoteKey,
-  sameTarget,
   shortDate,
   sortItems,
   stableOrder,
@@ -83,7 +82,7 @@ const Ring = ({ item, steps: { done, total } }: { item: Item; steps: NonNullable
   );
 };
 
-function Row({
+const Row = memo(function Row({
   byCategory,
   filters,
   steps,
@@ -98,6 +97,7 @@ function Row({
   byCategory: boolean;
   filters: Filter[];
 }) {
+  useLocale();
   const { item, q, snippet, onPick } = p;
   // the colour alone says the status; without one its name does
   const dot = item.statusTitle !== null && isColor(item.statusColor);
@@ -142,7 +142,7 @@ function Row({
       )}
     </div>
   );
-}
+});
 
 /** The columns of the overview, each with the order its heading gives and the one a second click gives. */
 const COLUMNS: { id: string; label: Words; sorts?: [SortId, SortId] }[] = [
@@ -155,13 +155,14 @@ const COLUMNS: { id: string; label: Words; sorts?: [SortId, SortId] }[] = [
   { id: "signs", label: ["", ""] },
 ];
 
-function WideRow({
+const WideRow = memo(function WideRow({
   onEnter,
   ...p
 }: RowProps & {
   /** Enter on the row. */
   onEnter: (t: RecordRef) => void;
 }) {
+  useLocale();
   const { item, q, snippet, onPick } = p;
   return (
     <tr
@@ -205,7 +206,7 @@ function WideRow({
       </td>
     </tr>
   );
-}
+});
 
 /** A filter as it is written in the menu and on its chip. */
 const Face = ({ filter: { facet, value }, color }: { filter: Filter; color?: string | null }) => (
@@ -312,8 +313,19 @@ interface ToolsProps {
 }
 /** Sort and filter of one place, with the filters that are on. */
 function Tools({ items, place, sort, filters, linkedFrom, onSort, onFilter, lead }: ToolsProps) {
-  const colors = new Map(items.map((i) => [i.statusTitle, i.statusColor]));
-  const multipleAuthors = new Set(items.map((i) => i.author).filter(Boolean)).size > 1;
+  const { colors, multipleAuthors } = useMemo(() => {
+    const colors = new Map<string | null, string | null>();
+    let firstAuthor: string | null = null;
+    let multipleAuthors = false;
+    for (const i of items) {
+      if (i.statusTitle !== null) colors.set(i.statusTitle, i.statusColor);
+      if (!multipleAuthors && i.author) {
+        if (firstAuthor === null) firstAuthor = i.author;
+        else if (firstAuthor !== i.author) multipleAuthors = true;
+      }
+    }
+    return { colors, multipleAuthors };
+  }, [items]);
   // one's own notes have one author unless a global search spans others too
   const offered = (id: string) => place !== "own" || multipleAuthors || !id.startsWith("author");
   const chipCount = filters.length + (linkedFrom ? 1 : 0);
@@ -430,7 +442,7 @@ function Grip({ onDrag, onWidth }: { onDrag: (on: boolean) => void; onWidth: (w:
   );
 }
 
-export function Navigator({
+export const Navigator = memo(function Navigator({
   items,
   loading,
   error,
@@ -597,25 +609,33 @@ export function Navigator({
       take(tr("本文に含む", "In the text"), () => true),
     ].filter(([, rows]) => rows.length > 0);
   }, [q, here, pool, found, filters, sort, wide, gallery, place, activeKeys, locale]);
-  const rows = groups.flatMap(([, g]) => g);
+  const rows = useMemo(() => groups.flatMap(([, g]) => g), [groups]);
   useEffect(() => {
     list.current?.querySelector(".cur")?.scrollIntoView?.({ block: "nearest" });
   }, [cur]);
+  const shownKeys = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of shown) if (t !== null) s.add(targetKey(t));
+    return s;
+  }, [shown]);
   let n = 0;
   const drawn = groups.map(([label, g]) => {
     const from = n;
     n += g.length;
     return {
       label,
-      rows: g.slice(0, Math.max(0, limit - from)).map((item, i) => ({
-        key: targetKey(item.target),
-        item,
-        q,
-        snippet: found.get(item),
-        current: from + i === cur,
-        selected: shown.some((t) => sameTarget(t, item.target)),
-        onPick,
-      })),
+      rows: g.slice(0, Math.max(0, limit - from)).map((item, i) => {
+        const key = targetKey(item.target);
+        return {
+          key,
+          item,
+          q,
+          snippet: found.get(item),
+          current: from + i === cur,
+          selected: shownKeys.has(key),
+          onPick,
+        };
+      }),
     };
   });
   return (
@@ -825,4 +845,4 @@ export function Navigator({
       </div>
     </aside>
   );
-}
+});

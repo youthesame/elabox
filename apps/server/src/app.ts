@@ -60,7 +60,7 @@ import {
 } from "@elabox/protocol";
 import { createAssets } from "./assets.ts";
 import { createBookings } from "./bookings.ts";
-import { detectCompanions, launchCompanion, mcpAttachCommand } from "./companions.ts";
+import { detectCompanionsAsync, launchCompanion, mcpAttachCommand } from "./companions.ts";
 import { configFile, readUserConfig, writeUserConfig } from "./config.ts";
 import { createDirect, nodeAccess } from "./direct.ts";
 import { assertEntityType, assertId, ElabClient, HttpError, LostResponse } from "./elab.ts";
@@ -322,8 +322,8 @@ export async function createApp(cfg: AppConfig) {
       );
   };
 
-  const companionStatus = (): CompanionStatus => ({
-    apps: (cachedApps ??= detectCompanions(cfg.notesDir)),
+  const companionStatus = async (): Promise<CompanionStatus> => ({
+    apps: (cachedApps ??= await detectCompanionsAsync(cfg.notesDir)),
     mcpCommand: mcpAttachCommand(cfg.notesDir),
     skills: listSkills(),
   });
@@ -331,16 +331,25 @@ export async function createApp(cfg: AppConfig) {
   /** Bindings are keyed by the canonical note path, so `./note.md` and `sub/../note.md` address `note.md`. */
   const binding = (path: string) => scoped.binding(visiblePath(path));
 
+  interface BindingIndex {
+    byPath: Map<string, BindingRow>;
+    byEntity: Map<string, BindingRow>;
+    withSteps: Set<number>;
+  }
+
   /**
    * The binding a note has or, through its frontmatter `id`, claims. Read-only: a claim nobody recorded yet is
    * answered with an unsaved row (`id: 0`), so listing and opening notes never binds one.
    */
-  function lookup(path: string, meta: NoteMeta): BindingRow | null {
-    const own = binding(path);
+  function lookup(path: string, meta: NoteMeta, ctx?: BindingIndex): BindingRow | null {
+    const own = ctx ? (ctx.byPath.get(visiblePath(path)) ?? null) : binding(path);
     if (meta.id === undefined || (own && (own.entityId !== null || own.kernel.job))) return own;
     const entityType = meta.entity ?? "experiments";
+    const byEnt = ctx
+      ? (ctx.byEntity.get(`${entityType}:${meta.id}`) ?? null)
+      : scoped.bindingByEntity(entityType, meta.id);
     return (
-      scoped.bindingByEntity(entityType, meta.id) ?? {
+      byEnt ?? {
         id: 0,
         notePath: path,
         baseUrl: cfg.baseUrl,
@@ -473,9 +482,10 @@ export async function createApp(cfg: AppConfig) {
     title: string;
     meta: NoteMeta;
     modifiedAt: string;
+    sig: string;
     readonly slots: CompiledSlots;
   }
-  const noteInfo = ws.memo((bytes, path, mtime): NoteInfo => {
+  const noteInfo = ws.memo((bytes, path, mtime, sig): NoteInfo => {
     const text = bytes.toString("utf8");
     const meta = readMeta(text);
     return {
@@ -483,6 +493,7 @@ export async function createApp(cfg: AppConfig) {
       title: titleOf(path, text, meta),
       meta,
       modifiedAt: mtime.toISOString(),
+      sig,
       get slots() {
         return slotsOf(path, text);
       },
@@ -504,20 +515,21 @@ export async function createApp(cfg: AppConfig) {
     return true;
   }
 
-  async function status(b: BindingRow, n: NoteInfo): Promise<NoteStatus> {
+  async function status(b: BindingRow, n: NoteInfo, ctx?: BindingIndex): Promise<NoteStatus> {
     const j = b.kernel.job;
     if (j) return j.phase === "running" ? "publishing" : j.phase;
     if (b.entityId === null) return "unpublished";
-    if (b.baseSource !== n.text || state.localSteps(b.id).length > 0) return "modified";
+    const hasLocalSteps = ctx ? ctx.withSteps.has(b.id) : state.localSteps(b.id).length > 0;
+    if (b.baseSource !== n.text || hasLocalSteps) return "modified";
     return (await slotsMatchBase(b, n.slots)) ? "published" : "modified";
   }
 
-  const summary = async (path: string, n: NoteInfo): Promise<NoteSummary> => {
-    const b = lookup(path, n.meta);
+  const summary = async (path: string, n: NoteInfo, ctx?: BindingIndex): Promise<NoteSummary> => {
+    const b = lookup(path, n.meta, ctx);
     return {
       path,
       title: n.title,
-      status: b ? await status(b, n) : "unpublished",
+      status: b ? await status(b, n, ctx) : "unpublished",
       entityType: b?.entityType ?? n.meta.entity ?? "experiments",
       entityId: b?.entityId ?? null,
       modifiedAt: n.modifiedAt,
@@ -561,7 +573,7 @@ export async function createApp(cfg: AppConfig) {
     const meta = readMeta(text);
     const info = await noteInfo(path);
     const n: NoteInfo = { ...info, text, meta, title: titleOf(path, text, meta), slots: slotsOf(path, text) };
-    index.putLocal(path, n.title, text);
+    index.putLocal(path, n.title, text, info.sig);
     useFigures(path, n.slots);
     return {
       path,
@@ -585,7 +597,8 @@ export async function createApp(cfg: AppConfig) {
         ((await client.request("GET", `teams/${me.team}/${sub}`)).json as ElabCatalogEntry[]).map(
           ({ id, title, color }) => ({ id, title, color }),
         );
-      c = { categories: await get(cat), statuses: await get(st) };
+      const [categories, statuses] = await Promise.all([get(cat), get(st)]);
+      c = { categories, statuses };
       catalogs.set(t, c);
     }
     return c;
@@ -847,7 +860,7 @@ export async function createApp(cfg: AppConfig) {
     ...assets.handlers,
     ...bookings.handlers,
     ...review.handlers,
-    "companion.status": async () => companionStatus(),
+    "companion.status": () => companionStatus(),
     "companion.open": async ({ id, dir }) => {
       // the bare research root is refused: it can hold millions of files
       const abs = dir === "" ? cfg.notesDir : ws.abs(filePath(dir));
@@ -885,7 +898,7 @@ export async function createApp(cfg: AppConfig) {
     },
     "companion.installSkill": async ({ replace }) => {
       const { written, skipped } = installSkills({ replace: replace === true });
-      return { written, skipped, status: companionStatus() };
+      return { written, skipped, status: await companionStatus() };
     },
     "ui.openReview": async ({ path: raw }) => {
       const clean = visiblePath(raw);
@@ -905,7 +918,18 @@ export async function createApp(cfg: AppConfig) {
       online,
       utcOffset: -new Date().getTimezoneOffset(),
     }),
-    "notes.list": async () => Promise.all((await ws.notes()).map(async (p) => summary(p, await noteInfo(p)))),
+    "notes.list": async () => {
+      const paths = await ws.notes();
+      const all = scoped.bindings();
+      const byPath = new Map<string, BindingRow>();
+      const byEntity = new Map<string, BindingRow>();
+      for (const b of all) {
+        byPath.set(b.notePath, b);
+        if (b.entityId !== null) byEntity.set(`${b.entityType}:${b.entityId}`, b);
+      }
+      const ctx: BindingIndex = { byPath, byEntity, withSteps: scoped.bindingsWithLocalSteps() };
+      return Promise.all(paths.map(async (p) => summary(p, await noteInfo(p), ctx)));
+    },
     "notes.open": async ({ path }) => open(path),
     "notes.save": async ({ path: raw, text, openSha256 }) => {
       const path = notePath(raw);
@@ -1117,11 +1141,12 @@ export async function createApp(cfg: AppConfig) {
     cards: async ({ of }) => {
       if (!Array.isArray(of) || of.length > MAX_CARDS)
         throw new Error(`of must list at most ${MAX_CARDS} notes or entries`);
-      const notes = new Set(await ws.notes());
+      const needsLocal = of.some((ref) => ref && typeof ref === "object" && !("entityType" in ref));
+      const notes = needsLocal ? new Set(await ws.notes()) : null;
       const card = async (ref: CardRef): Promise<Card | null> => {
         if ("entityType" in ref) return entryCard(assertEntityType(ref.entityType), assertId(ref.id));
         const path = visiblePath(ref.path);
-        return notes.has(path) ? noteCard(path) : null;
+        return notes!.has(path) ? noteCard(path) : null;
       };
       return Promise.all(of.map((ref) => card(ref).catch(() => null)));
     },
@@ -1432,15 +1457,44 @@ export async function createApp(cfg: AppConfig) {
   }
 
   // pins are durable: a deleted (disposable) index gets their entities and search rows back
-  for (const p of scoped.pins()) {
-    const cur = index.entity(p.entityType, p.entity.id);
-    if (!cur || cur.modified_at < p.entity.modified_at || (cur.modified_at === p.entity.modified_at && !cur.uploads))
-      index.putEntity(p.entityType, p.entity);
+  const pins = scoped.pins();
+  if (pins.length) {
+    index.tx(() => {
+      for (const p of pins) {
+        const cur = index.entity(p.entityType, p.entity.id);
+        if (
+          !cur ||
+          cur.modified_at < p.entity.modified_at ||
+          (cur.modified_at === p.entity.modified_at && !cur.uploads)
+        )
+          index.putEntity(p.entityType, p.entity);
+      }
+    });
   }
-  // local notes feed the same FTS5 index as the remote cache
-  for (const p of await ws.notes()) {
-    const n = await noteInfo(p);
-    index.putLocal(p, n.title, n.text);
+  // local notes feed the same FTS5 index as the remote cache; unchanged notes skip re-reading and FTS5 re-indexing
+  const existingLocal = index.localSigs();
+  const notePaths = await ws.notes();
+  const noteSet = new Set(notePaths);
+  const staleLocal: string[] = [];
+  for (const ref of existingLocal.keys()) if (!noteSet.has(ref)) staleLocal.push(ref);
+  const toIndex = (
+    await Promise.all(
+      notePaths.map(async (p) => {
+        const prevSig = existingLocal.get(p);
+        if (prevSig) {
+          const curSig = await ws.fileSig(p).catch(() => null);
+          if (curSig === prevSig) return null;
+        }
+        const n = await noteInfo(p);
+        return { p, title: n.title, text: n.text, sig: n.sig };
+      }),
+    )
+  ).filter((x): x is { p: string; title: string; text: string; sig: string } => x !== null);
+  if (staleLocal.length || toIndex.length) {
+    index.tx(() => {
+      for (const p of staleLocal) index.dropLocal(p);
+      for (const n of toIndex) index.putLocal(n.p, n.title, n.text, n.sig);
+    });
   }
 
   return {
@@ -1548,7 +1602,7 @@ export async function createApp(cfg: AppConfig) {
               (n) => {
                 if (closed) return;
                 clearGone(rel);
-                index.putLocal(rel, n.title, n.text);
+                index.putLocal(rel, n.title, n.text, n.sig);
               },
               () => {
                 if (closed) return;

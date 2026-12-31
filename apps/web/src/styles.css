@@ -746,6 +746,7 @@ kbd {
   flex: 1 1 0 !important;
   padding: 2px 8px 12px;
   overflow-y: auto;
+  contain: layout style;
 }
 .tools {
   display: flex;
@@ -777,6 +778,7 @@ kbd {
   padding: 6px 8px;
   border-radius: 7px;
   cursor: pointer;
+  contain: layout style;
 }
 .row:hover,
 .row.cur {

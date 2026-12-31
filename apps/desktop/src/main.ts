@@ -407,7 +407,6 @@ async function hostBackend(cfg: Config): Promise<Backend> {
     store({ baseUrl: cfg.baseUrl, apiKey: encrypt(cfg.apiKey) });
     if (!opt.workspace) writeUserConfig(configFile(), { notesDir: cfg.notesDir, researchRoot: cfg.researchRoot });
   }
-  await app.recover();
   const watcher = app.watch();
   const drain = () => {
     void app.recover();
@@ -427,13 +426,16 @@ async function hostBackend(cfg: Config): Promise<Backend> {
       socketMode: process.platform === "win32" ? null : (statSync(server.socketPath).mode & 0o777).toString(8),
     }),
     start(show) {
+      void app.recover();
       void app.startRemote();
       if (!smoke) {
-        try {
-          refreshInstalledSkills();
-        } catch {
-          /* read-only home or inaccessible skill dir never blocks desktop startup */
-        }
+        setTimeout(() => {
+          try {
+            refreshInstalledSkills();
+          } catch {
+            /* read-only home or inaccessible skill dir never blocks desktop startup */
+          }
+        }, 2000).unref();
       }
       powerSaveBlocker.start("prevent-app-suspension");
       // after sleep: drain the Outbox and reconnect the relay at once instead of waiting out the backoff
@@ -494,13 +496,33 @@ async function main() {
     next = to;
     electron.quit();
   };
+  let installing = false;
+  let win!: BrowserWindow;
+  const updaterReady = createUpdater({
+    feed: updateFeed,
+    poll: !smoke,
+    login: proxyLogin(),
+    send: (state) => win && !win.isDestroyed() && win.webContents.send("elabox:update", state),
+    async open(file) {
+      if (!smoke) return shell.openPath(file);
+      process.stderr.write(`open ${file}\n`);
+      return "";
+    },
+    restart() {
+      installing = true;
+      electron.quit();
+    },
+  });
   const [remote, backend] =
     "fp" in cfg ? [cfg, remoteBackend(cfg, () => switchTo(null))] : [null, await hostBackend(cfg)];
   const scheme: Protocol = remote ? session.fromPartition(REMOTE_PARTITION).protocol : protocol;
   scheme.handle("elabox", (req) =>
-    new URL(req.url).host === "app" ? backend.handle(req) : new Response("not found", { status: 404 }),
+    req.url.startsWith(`${ORIGIN}/`) || req.url === ORIGIN
+      ? backend.handle(req)
+      : new Response("not found", { status: 404 }),
   );
-  ipcMain.on("elabox:remote", (e) => (e.returnValue = { remote, computerName: computerName() }));
+  const myComputerName = computerName();
+  ipcMain.on("elabox:remote", (e) => (e.returnValue = { remote, computerName: myComputerName }));
   /** Whether the app's own page asks, not an attachment opened from it. */
   const fromApp = (e: IpcMainInvokeEvent) =>
     e.senderFrame === win.webContents.mainFrame && e.senderFrame.url.startsWith(`${ORIGIN}/`);
@@ -525,24 +547,8 @@ async function main() {
     });
   }
 
-  let installing = false;
-  const updater = await createUpdater({
-    feed: updateFeed,
-    poll: !smoke,
-    login: proxyLogin(),
-    send: (state) => !win.isDestroyed() && win.webContents.send("elabox:update", state),
-    async open(file) {
-      if (!smoke) return shell.openPath(file);
-      process.stderr.write(`open ${file}\n`);
-      return "";
-    },
-    restart() {
-      installing = true;
-      electron.quit();
-    },
-  });
-  ipcMain.handle("elabox:update", (e) => (fromApp(e) ? updater.state() : null));
-  ipcMain.handle("elabox:update.act", (e) => (fromApp(e) ? updater.act() : undefined));
+  ipcMain.handle("elabox:update", (e) => (fromApp(e) ? updaterReady.then((u) => u.state()) : null));
+  ipcMain.handle("elabox:update.act", (e) => (fromApp(e) ? updaterReady.then((u) => u.act()) : undefined));
 
   let quitting = false;
   const open = () => {
@@ -556,7 +562,7 @@ async function main() {
     });
     return w;
   };
-  let win = open();
+  win = open();
   const show = () => {
     if (win.isDestroyed()) win = open();
     win.show();
@@ -598,7 +604,7 @@ async function main() {
       }
       if (!installing) return electron.quit();
       if (!win.isDestroyed()) win.hide(); // nothing answers it any more
-      updater.quitAndInstall();
+      (await updaterReady).quitAndInstall();
     })();
   });
   process.on("SIGTERM", () => electron.quit());

@@ -259,12 +259,21 @@ r.html_block = (t, i, _o, env) => {
 /** `attachments` (paths relative to the note) get slots after the body's own, so they are uploaded with it. */
 export function compile(body: string, noteDir: string, attachments: string[] = []): CompileResult {
   const slots: CompiledSlot[] = [];
+  const slotByPath = new Map<string, CompiledSlot>();
   const csv: string[] = [];
+  const csvSet = new Set<string>();
   const refs = new Set<string>();
   const slotFor = (relPath: string) => {
-    let s = slots.find((x) => x.relPath === relPath);
-    if (!s) slots.push((s = { slotId: slots.length + 1, relPath, realName: baseName(relPath) }));
-    if (/\.csv$/i.test(relPath) && !csv.includes(relPath)) csv.push(relPath);
+    let s = slotByPath.get(relPath);
+    if (!s) {
+      s = { slotId: slots.length + 1, relPath, realName: baseName(relPath) };
+      slots.push(s);
+      slotByPath.set(relPath, s);
+    }
+    if (/\.csv$/i.test(relPath) && !csvSet.has(relPath)) {
+      csvSet.add(relPath);
+      csv.push(relPath);
+    }
     return `\0${s.slotId}\0`;
   };
   const url = (u: string) => {
