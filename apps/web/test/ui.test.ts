@@ -318,6 +318,25 @@ describe("unified save queue", () => {
     expect(n.writes.map((w) => w.text)).toEqual(["v0漢字"]);
   });
 
+  it("stops draining queued edits once paused while a save is in flight, then saves them on unpause", async () => {
+    const { n, q, type } = note();
+    type("v1");
+    n.hold();
+    const fl = q.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    type("v2");
+    q.pause(true);
+    n.release();
+    expect(await fl).toBe(false);
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 2);
+    expect(n.writes.map((w) => w.text)).toEqual(["v1"]);
+    expect(q.state()).toMatchObject({ sha256: "sha:v1", dirty: true, status: "saved", error: null });
+    q.pause(false);
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_MS);
+    expect(n.writes.map((w) => w.text)).toEqual(["v1", "v2"]);
+    expect(q.state()).toMatchObject({ sha256: "sha:v2", dirty: false, status: "saved", error: null });
+  });
+
   it("a CAS conflict stops auto-save; “keep mine” overwrites exactly the disk version shown, “discard mine” loads it", async () => {
     const a = note();
     a.n.external("theirs");
