@@ -124,7 +124,8 @@ describe("desktop shell (real Electron)", () => {
       expect(s.bridge).toEqual({ has: CLIENT_BRIDGE, remote: to });
       return { app, note: s.note! };
     };
-    const [reader, editor] = await Promise.all([visit("read"), visit("operate")]);
+    const reader = await visit("read");
+    const editor = await visit("operate");
     expect(reader.note).toMatchObject({ row: expect.stringContaining("Remote note"), editable: false });
     expect(editor.note).toMatchObject({ row: expect.stringContaining("Remote note"), editable: true });
     await vi.waitFor(() => expect(readFileSync(join(ws, "a.md"), "utf8")).toContain("title: Edited remotely"), {
