@@ -88,17 +88,32 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
   await open("w.xyz");
   const step = `document.querySelector(".frames")?.innerText.trim()`;
   await soon(step, "12 / 12");
+  interface Seen {
+    width: number;
+    height: number;
+    transparent: number;
+    sides: number;
+    corner: number[];
+    ratio: number;
+    free: number;
+    strong: { red: number; green: number; blue: number; yellow: number };
+    lost: boolean | null;
+    viewZ: number | null;
+  }
   /** What is drawn on the white: how much longer than high it is, how near it comes to an edge, how much of its height its left and right borders have, and which colours are strong in it. */
-  const seen = (of = `document.querySelector(".mol-view canvas")`) =>
-    run(`(async () => {
-      const i = await createImageBitmap(${of});
-      const o = new OffscreenCanvas(i.width, i.height).getContext("2d");
+  const seen = (of = `document.querySelector(".mol-view canvas")`): Promise<Seen> =>
+    run(`(() => {
+      const i = ${of};
+      if (!i || !i.width || !i.height) return { width: i?.width ?? 0, height: i?.height ?? 0, transparent: 0, sides: 0, corner: [0, 0, 0, 0], ratio: 0, free: 0, strong: { red: 0, green: 0, blue: 0, yellow: 0 }, lost: null, viewZ: null };
+      const o = new OffscreenCanvas(i.width, i.height).getContext("2d", { willReadFrequently: true });
       o.drawImage(i, 0, 0);
       const { data } = o.getImageData(0, 0, i.width, i.height);
       const [xs, ys] = [new Set(), new Set()];
       const strong = { red: 0, green: 0, blue: 0, yellow: 0 };
+      let transparent = 0;
       for (let n = 0; n < data.length; n += 4) {
-        const [r, g, b] = data.subarray(n, n + 3);
+        const [r, g, b, a] = data.subarray(n, n + 4);
+        if (a === 0) transparent++;
         if (Math.min(r, g, b) > 235) continue;
         xs.add((n / 4) % i.width), ys.add(Math.floor(n / 4 / i.width));
         if (r > g + 60 && r > b + 60) strong.red++;
@@ -114,21 +129,35 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
         return n / ys.size;
       };
       const sides = Math.min(border(left), border(right - 3));
-      return { sides, corner: [...data.subarray(0, 4)], ratio: xs.size / ys.size, free, strong };
+      const gl = i._3dmol_viewer?.getRenderer?.()?.getContext?.();
+      const viewZ = i._3dmol_viewer?.getView?.()?.[3] ?? null;
+      return { width: i.width, height: i.height, transparent, sides, corner: [...data.subarray(0, 4)], ratio: xs.size / ys.size, free, strong, lost: gl?.isContextLost?.() ?? null, viewZ };
     })()`);
+  const diag = (label: string, s: Seen) =>
+    `${label} ${JSON.stringify({ width: s.width, height: s.height, corner: s.corner, transparent: s.transparent, lost: s.lost, viewZ: s.viewZ, free: s.free, strong: s.strong })}`;
+  const waitSeen = (label: string, check: (s: Seen, d: string) => void, of?: string) =>
+    vi.waitFor(
+      async () => {
+        const s = await seen(of);
+        const d = diag(label, s);
+        expect(s.corner, d).toEqual([255, 255, 255, 255]);
+        expect(s.transparent, d).toBe(0);
+        check(s, d);
+        return s;
+      },
+      { timeout: 10_000 },
+    );
   // two carbons and the bond between them, and no half of a bond where a hydrogen was
   const [ball, stick, bond] = [1.7 * 0.27, 0.16, 1.2];
   await open("H");
-  await vi.waitFor(async () => expect((await seen()).ratio).toBeCloseTo((bond + 2 * ball) / (2 * ball), 1), {
-    timeout: 10_000,
-  });
-  expect((await seen()).corner).toEqual([255, 255, 255, 255]);
+  await waitSeen("w.xyz -H", (s, d) => expect(s.ratio, d).toBeCloseTo((bond + 2 * ball) / (2 * ball), 1));
   await open("Stick");
-  const sticks = (await seen()).ratio;
-  expect(sticks).toBeGreaterThan(bond / (2 * stick));
-  expect(sticks).toBeLessThan((bond + 2 * stick) / (2 * stick) + 0.4);
+  await waitSeen("w.xyz stick", (s, d) => {
+    expect(s.ratio, d).toBeGreaterThan(bond / (2 * stick));
+    expect(s.ratio, d).toBeLessThan((bond + 2 * stick) / (2 * stick) + 0.4);
+  });
   await open("H");
-  await vi.waitFor(async () => expect((await seen()).ratio).toBeGreaterThan(8), { timeout: 10_000 });
+  await waitSeen("w.xyz +H", (s, d) => expect(s.ratio, d).toBeGreaterThan(8));
   await open("再生");
   expect(await run(step)).not.toBe("12 / 12");
   await soon(step, "12 / 12");
@@ -136,28 +165,15 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
 
   await open("POSCAR");
   await soon(`document.querySelector('[aria-label="View along a"]') !== null`, true);
-  await vi.waitFor(
-    async () => {
-      const { red, green } = (await seen()).strong;
-      expect(Math.min(red, green)).toBeGreaterThan(100); // c points at the eye
-    },
-    { timeout: 10_000 },
-  );
+  await waitSeen("POSCAR c", (s, d) => expect(Math.min(s.strong.red, s.strong.green), d).toBeGreaterThan(100)); // c points at the eye
   await open("View along a");
-  const { green, blue } = (await seen()).strong;
-  expect(Math.min(green, blue)).toBeGreaterThan(100);
+  await waitSeen("POSCAR a", (s, d) => expect(Math.min(s.strong.green, s.strong.blue), d).toBeGreaterThan(100));
   await open("Cell");
-  expect((await seen()).strong).toEqual({ red: 0, green: 0, blue: 0, yellow: 0 });
+  await waitSeen("POSCAR no cell", (s, d) => expect(s.strong, d).toEqual({ red: 0, green: 0, blue: 0, yellow: 0 }));
 
   await open("p.cube");
   await soon(`!!document.querySelector('[aria-label="Isosurface"]')`, true);
-  await vi.waitFor(
-    async () => {
-      const lobes = (await seen()).strong;
-      expect(Math.min(lobes.blue, lobes.yellow)).toBeGreaterThan(1000);
-    },
-    { timeout: 10_000 },
-  );
+  await waitSeen("p.cube", (s, d) => expect(Math.min(s.strong.blue, s.strong.yellow), d).toBeGreaterThan(1000));
   // however wide or high the viewer is, nothing is cut off, and nothing is smaller than it has to be
   for (const [name, most] of [
     ["w.xyz", 0.3],
@@ -172,12 +188,13 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
       [120, 360],
     ]) {
       await run(
-        `Object.assign(document.querySelector(".mol-view").style, { width: "${w! + 2}px", height: "${h! + 2}px" }), new Promise((ok) => setTimeout(ok, 100))`,
+        `Object.assign(document.querySelector(".mol-view").style, { width: "${w! + 2}px", height: "${h! + 2}px" })`,
       );
       await open("視点をリセット");
-      const { free } = await seen();
-      expect(free, `${name} in ${w} × ${h}`).toBeGreaterThan(0.02);
-      expect(free, `${name} in ${w} × ${h}`).toBeLessThan(most);
+      await waitSeen(`${name} in ${w} × ${h}`, (s, d) => {
+        expect(s.free, d).toBeGreaterThan(0.02);
+        expect(s.free, d).toBeLessThan(most);
+      });
     }
   }
   await open("p.cube");
@@ -192,11 +209,13 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
     vi.waitFor(
       async () => {
         for (const [n, name] of names.entries()) {
-          const { free, corner, sides } = await seen(`${tiles}[${n}]`);
-          expect(corner, name).toEqual([255, 255, 255, 255]);
-          expect(free, name).toBeGreaterThan(0.02);
-          expect(free, name).toBeLessThan(0.36);
-          if (n % 2) expect(sides, name).toBeGreaterThan(0.5);
+          const s = await seen(`${tiles}[${n}]`);
+          const d = diag(name, s);
+          expect(s.corner, d).toEqual([255, 255, 255, 255]);
+          expect(s.transparent, d).toBe(0);
+          expect(s.free, d).toBeGreaterThan(0.02);
+          expect(s.free, d).toBeLessThan(0.36);
+          if (n % 2) expect(s.sides, d).toBeGreaterThan(0.5);
         }
       },
       { timeout: 10_000 },
@@ -206,13 +225,31 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
     `${tiles}.map((c) => { const [a, b] = [c, c.closest(".rcard-box")].map((e) => e.getBoundingClientRect()); return [Math.abs(b.width - b.height) < 1, Math.abs(a.left - b.left) < 1, Math.abs(a.top - b.top) < 1, Math.abs(a.width - b.width) < 1, Math.abs(a.height - b.height) < 1]; })`,
   );
   expect(boxes.flat().every(Boolean), JSON.stringify(boxes)).toBe(true);
-  const [chain, cell, orbital] = await Promise.all([0, 1, 2].map((n) => seen(`${tiles}[${n}]`)));
-  expect(chain.ratio).toBeGreaterThan(4);
-  expect(Math.min(cell.strong.red, cell.strong.green)).toBeGreaterThan(20);
-  expect(Math.min(orbital.strong.blue, orbital.strong.yellow)).toBeGreaterThan(1000);
+  const chain = await waitSeen("tile w.xyz", (s, d) => expect(s.ratio, d).toBeGreaterThan(4), `${tiles}[0]`);
+  await waitSeen(
+    "tile POSCAR",
+    (s, d) => expect(Math.min(s.strong.red, s.strong.green), d).toBeGreaterThan(20),
+    `${tiles}[1]`,
+  );
+  await waitSeen(
+    "tile p.cube",
+    (s, d) => expect(Math.min(s.strong.blue, s.strong.yellow), d).toBeGreaterThan(1000),
+    `${tiles}[2]`,
+  );
   expect(await run(`document.querySelectorAll("canvas").length`)).toBe(5);
-  const beside = (await seen()).strong;
-  expect(Math.min(beside.blue, beside.yellow)).toBeGreaterThan(1000);
+  await waitSeen("beside p.cube", (s, d) => expect(Math.min(s.strong.blue, s.strong.yellow), d).toBeGreaterThan(1000));
+  // losing the shared WebGL context recovers both the main viewer and all structure cards without user action
+  await run(
+    `window.__preCrashGl = document.querySelector(".mol-view canvas")._3dmol_viewer.getRenderer().getContext()`,
+  );
+  await ask("Browser.crashGpuProcess", {});
+  await vi.waitFor(async () => expect(await run(`window.__preCrashGl.isContextLost()`)).toBe(true), {
+    timeout: 10_000,
+  });
+  await waitSeen("recovered p.cube", (s, d) =>
+    expect(Math.min(s.strong.blue, s.strong.yellow), d).toBeGreaterThan(1000),
+  );
+  await whole();
   // it is turned where it is, by a mouse as real as Chromium's own; only a click opens it
   const mouse = async (moves: [x: number, y: number][]) => {
     const [x, y] = await run(
@@ -247,7 +284,7 @@ test("the page draws a structure with WebGL, a PDF with its worker and Japanese 
   await soon(`!!document.querySelector('[aria-label="Isosurface"]')`, true);
   await open("一覧");
   await open("Off");
-  expect((await seen()).strong).toMatchObject({ blue: 0, yellow: 0 });
+  await waitSeen("p.cube off", (s, d) => expect(s.strong, d).toMatchObject({ blue: 0, yellow: 0 }));
 
   /** A page put into the note is a file beside it, as large as a figure in print. */
   const inserted = async (label: string, name: string, size: number[]) => {

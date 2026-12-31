@@ -140,6 +140,25 @@ function snapshot(v: GLViewer, box: HTMLElement): Uint8Array<ArrayBuffer> {
   }
 }
 
+/** 3Dmol.js draws every viewer on one shared OffscreenCanvas, but only listens for `webglcontextlost` on each display canvas. */
+function revive(v: GLViewer, signal: AbortSignal) {
+  if (signal.aborted) return;
+  v.getRenderer?.()
+    ?.getContext()
+    ?.canvas.addEventListener(
+      "webglcontextlost",
+      () => {
+        v.setViewChangeCallback?.(() => {
+          if (v.getRenderer?.()?.getContext()?.isContextLost()) return;
+          v.setViewChangeCallback(null);
+          revive(v, signal);
+        });
+        v.resize();
+      },
+      { once: true, signal },
+    );
+}
+
 /** Shift turns the picture in its plane and ⌘ or Ctrl moves it; any other drag is left to 3Dmol.js. */
 function grab(e: ReactMouseEvent, viewer: RefObject<GLViewer | null>) {
   const v = viewer.current;
@@ -273,6 +292,7 @@ export function StructureThumb({
   const key = JSON.stringify([of, version]);
   useEffect(() => {
     let live = true;
+    const stop = new AbortController();
     let watch: ResizeObserver | undefined;
     const load = async () => {
       const [lib, bytes] = await Promise.all([
@@ -287,6 +307,7 @@ export function StructureThumb({
       const v = lib.createViewer(el, VIEWER);
       if (!v) throw new Error("no WebGL");
       viewer.current = v;
+      revive(v, stop.signal);
       const points = drawThumb(lib, v, frame, volume);
       fit(v, el, points, UNTURNED, 1.5);
       setDrawn(true);
@@ -303,6 +324,7 @@ export function StructureThumb({
     });
     return () => {
       live = false;
+      stop.abort();
       watch?.disconnect();
       viewer.current?.destroy();
       viewer.current = null;
@@ -376,6 +398,7 @@ export function Molecule({ of, name, large }: { of: AssetRef; name: string; larg
     setError(null);
     if (size > MAX_STRUCTURE) return setError(`${MAX_STRUCTURE / MB} MB を超える構造ファイルは表示できません。`);
     let live = true;
+    const stop = new AbortController();
     const load = async () => {
       const [lib, bytes] = await Promise.all([import("3dmol/build/3Dmol.es6-min.js"), readBytes(of, MAX_STRUCTURE)]);
       if (!live || !box.current) return;
@@ -388,6 +411,7 @@ export function Molecule({ of, name, large }: { of: AssetRef; name: string; larg
       if (!v) throw new Error("この環境では 3D 表示を使えません。");
       flatten(v);
       viewer.current = v;
+      revive(v, stop.signal);
       setAt(structure.frames.length - 1); // how a calculation ended
       setOrbital((o) => (structure.volume ? Math.min(o, structure.volume.values.length - 1) : 0));
       setLoaded({ lib, viewer: v, text, ...structure });
@@ -395,6 +419,7 @@ export function Molecule({ of, name, large }: { of: AssetRef; name: string; larg
     load().catch((e: Error) => live && setError(e.message || "構造を読み取れません。"));
     return () => {
       live = false;
+      stop.abort();
       if (viewer.current) view.current = viewer.current.getView();
       viewer.current?.destroy();
       viewer.current = null;
