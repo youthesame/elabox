@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, realpathSync, watch, type BigIntStats, type FSWatcher } from "node:fs";
 import { lstat, mkdir, open, opendir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isResearch, RESEARCH } from "@elabox/notemd";
@@ -14,6 +14,8 @@ const SCAN_MAX = 5000;
 /** The folder a path belongs to is not there: an unmounted drive, not a deleted file. */
 export class Disconnected extends Error {}
 export class TooLarge extends Error {}
+
+const sigOf = (st: BigIntStats) => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 
 const outside = (rel: string) => rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 const hasHidden = (rel: string) => rel.split(sep).some((s) => s.startsWith("."));
@@ -30,12 +32,16 @@ function realRoot(root: string): string {
 }
 
 /** The absolute path of `rel` under `root` with its symlinks followed, and its lock key. `alias`: the case it really has. */
-function resolveIn(root: string, rel: string): { abs: string; key: string; alias: string | null } {
+function resolveIn(
+  root: string,
+  rel: string,
+  cachedRootReal?: string,
+): { abs: string; key: string; alias: string | null } {
   const rootResolved = resolve(root);
   const p = resolve(rootResolved, rel);
   const lexical = relative(rootResolved, p);
   if (outside(lexical) || hasHidden(lexical)) throw new Error(`hidden or outside path: ${rel}`);
-  const rootReal = realRoot(root);
+  const rootReal = cachedRootReal ?? realRoot(root);
   const tail: string[] = [];
   let cur = p;
   let base: string;
@@ -84,10 +90,19 @@ export class Workspace {
   readonly root: string;
   private research: string | null = null;
   private locks = new Map<string, Promise<void>>();
+  private rootRealCache: { path: string; at: number } | null = null;
 
   constructor(root: string, researchRoot: string | null = null) {
     this.root = root;
     this.researchRoot = researchRoot;
+  }
+
+  private cachedRootReal(): string {
+    const now = Date.now();
+    if (this.rootRealCache && now - this.rootRealCache.at < 2000) return this.rootRealCache.path;
+    const path = realRoot(this.root);
+    this.rootRealCache = { path, at: now };
+    return path;
   }
 
   get researchRoot(): string | null {
@@ -113,7 +128,7 @@ export class Workspace {
       if (within(this.root, r.abs)) throw new Error(`${path} is in the notes folder: use its note-relative path`);
       return r;
     }
-    return resolveIn(this.root, path);
+    return resolveIn(this.root, path, this.cachedRootReal());
   }
   private resolveChecked(path: string): { abs: string; key: string } {
     const r = this.locate(path);
@@ -235,7 +250,7 @@ export class Workspace {
   async fileSig(rel: string): Promise<string> {
     const st = await lstat(this.abs(rel), { bigint: true });
     if (!st.isFile()) throw new Error(`not a regular file: ${rel}`);
-    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    return sigOf(st);
   }
 
   async read(rel: string): Promise<{ text: string; bytes: Buffer; sha256: string }> {
@@ -278,8 +293,15 @@ export class Workspace {
    * check, and never a substitute for the fresh reads that saves, reviews and approvals compare.
    */
   memo<T>(derive: (bytes: Buffer, rel: string, mtime: Date, sig: string) => T): (rel: string) => Promise<T> {
-    const cache = new Map<string, { sig: string; value: T }>();
+    const cache = new Map<string, { abs: string; rootDir: boolean; sig: string; value: T }>();
     return async (rel) => {
+      const hit = cache.get(rel);
+      // Fast path for previously verified regular files directly under the notes root: a single async lstat
+      // validates the inode and ensures it was not swapped for a symlink, skipping synchronous realpathSync calls.
+      if (hit?.rootDir) {
+        const st = await lstat(hit.abs, { bigint: true }).catch(() => null);
+        if (st?.isFile() && sigOf(st) === hit.sig) return hit.value;
+      }
       const abs = this.abs(rel);
       const st = await lstat(abs, { bigint: true }).catch((e: unknown) => {
         cache.delete(rel);
@@ -290,12 +312,13 @@ export class Workspace {
         throw new Error(`not a regular file: ${rel}`);
       }
       if (st.size > MAX_FILE) throw new TooLarge(`${rel} is larger than 100 MB`);
-      const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-      const hit = cache.get(rel);
-      if (hit?.sig === sig) return hit.value;
+      const sig = sigOf(st);
+      if (hit && hit.abs === abs && hit.sig === sig) return hit.value;
       // stat before read: a write in between leaves a stale `sig` (recomputed next time), never stale content
       const value = derive(await readFile(abs), rel, new Date(Number(st.mtimeMs)), sig);
-      cache.set(rel, { sig, value });
+      const rootDir =
+        !isResearch(rel) && !rel.includes("/") && !rel.includes(sep) && abs === join(this.cachedRootReal(), rel);
+      cache.set(rel, { abs, rootDir, sig, value });
       return value;
     };
   }
@@ -304,8 +327,8 @@ export class Workspace {
     return existsSync(this.locate(rel).abs);
   }
 
-  async create(rel: string, text: string): Promise<void> {
-    await this.serialize(rel, async (p) => {
+  async create(rel: string, text: string): Promise<string> {
+    return this.serialize(rel, async (p) => {
       if (
         await stat(p).then(
           () => true,
@@ -315,6 +338,7 @@ export class Workspace {
         throw new Error(`${rel} already exists`);
       await mkdir(dirname(p), { recursive: true });
       await writeFile(p, text, { flag: "wx" });
+      return sigOf(await lstat(p, { bigint: true }));
     });
   }
 
@@ -359,7 +383,7 @@ export class Workspace {
     rel: string,
     openSha256: string,
     build: (cur: Buffer) => Buffer | null,
-  ): Promise<{ res: SaveResult; bytes: Buffer | null }> {
+  ): Promise<{ res: SaveResult; bytes: Buffer | null; sig: string | null; created: boolean }> {
     return this.serialize(rel, async (p) => {
       const diskBytes = await readFile(p).catch((e: NodeJS.ErrnoException) => {
         if (e?.code === "ENOENT") return null;
@@ -370,15 +394,18 @@ export class Workspace {
         return {
           res: { ok: false, conflict: { diskText: diskBytes?.toString("utf8") ?? "", diskSha256: diskSha } },
           bytes: null,
+          sig: null,
+          created: false,
         };
       const curBytes = diskBytes ?? Buffer.alloc(0);
       const nextBytes = build(curBytes);
-      if (nextBytes === null) return { res: { ok: true, sha256: diskSha }, bytes: curBytes };
+      if (nextBytes === null) return { res: { ok: true, sha256: diskSha }, bytes: curBytes, sig: null, created: false };
       await mkdir(dirname(p), { recursive: true });
       const tmp = `${p}.elabox-${process.pid}-${randomUUID()}.tmp`;
       await writeFile(tmp, nextBytes);
       await rename(tmp, p);
-      return { res: { ok: true, sha256: sha256(nextBytes) }, bytes: nextBytes };
+      const sig = sigOf(await lstat(p, { bigint: true }));
+      return { res: { ok: true, sha256: sha256(nextBytes) }, bytes: nextBytes, sig, created: diskBytes === null };
     });
   }
 
@@ -387,14 +414,28 @@ export class Workspace {
     return (await this.casReplace(rel, openSha256, () => Buffer.from(text, "utf8"))).res;
   }
 
+  /** Compare-and-swap save that also returns the written file's lstat signature captured under the save lock. */
+  async saveWithSig(
+    rel: string,
+    text: string,
+    openSha256: string,
+  ): Promise<{ res: SaveResult; sig: string | null; created: boolean }> {
+    const { res, sig, created } = await this.casReplace(rel, openSha256, () => Buffer.from(text, "utf8"));
+    return { res, sig, created };
+  }
+
   /** Compare-and-swap append: reads raw bytes, verifies openSha256, and appends atomically under the file lock. */
-  async append(rel: string, appendText: string, openSha256: string): Promise<{ res: SaveResult; nextText: string }> {
-    const { res, bytes } = await this.casReplace(rel, openSha256, (cur) => {
+  async append(
+    rel: string,
+    appendText: string,
+    openSha256: string,
+  ): Promise<{ res: SaveResult; nextText: string; sig: string | null; created: boolean }> {
+    const { res, bytes, sig, created } = await this.casReplace(rel, openSha256, (cur) => {
       if (appendText.length === 0) return null;
       const needNewline = cur.length > 0 && cur[cur.length - 1] !== 0x0a;
       return Buffer.concat([cur, ...(needNewline ? [Buffer.from("\n", "utf8")] : []), Buffer.from(appendText, "utf8")]);
     });
-    return { res, nextText: bytes ? bytes.toString("utf8") : "" };
+    return { res, nextText: bytes ? bytes.toString("utf8") : "", sig, created };
   }
 
   watch(onChange: (rel: string) => void): FSWatcher {

@@ -1,5 +1,5 @@
-import katex from "katex";
 import interUrl from "./fonts/InterVariable.woff2?url";
+import { katexSync } from "./katex.ts";
 import prose from "./prose.css?raw";
 import type { Theme } from "./ui.tsx";
 
@@ -63,8 +63,13 @@ const MATH_RE = new RegExp(
     .join("|"),
   "gi",
 );
-/** `html` with its TeX drawn as MathML here, for a document that runs no script; `\$` is a dollar sign. */
-export function renderMath(html: string): string {
+export const hasMath = (html: string) => html.includes("$");
+
+function renderMathWith(
+  html: string,
+  katex: { renderToString: typeof import("katex").default.renderToString },
+): string {
+  if (!hasMath(html)) return html;
   const text = document.createElement("textarea");
   return html.replace(MATH_RE, (all, _el, dollar?: string, display?: string, inline?: string) => {
     if (dollar) return "$";
@@ -81,4 +86,11 @@ export function renderMath(html: string): string {
       return all;
     }
   });
+}
+
+/** `html` with its TeX drawn as MathML synchronously when KaTeX is loaded (or unchanged when there is no `$`). */
+export function renderMath(html: string): string {
+  if (!hasMath(html)) return html;
+  const k = katexSync();
+  return k ? renderMathWith(html, k) : html;
 }

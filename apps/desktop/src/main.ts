@@ -513,14 +513,30 @@ async function main() {
       electron.quit();
     },
   });
-  const [remote, backend] =
-    "fp" in cfg ? [cfg, remoteBackend(cfg, () => switchTo(null))] : [null, await hostBackend(cfg)];
+  const isBackendPath = (p: string) =>
+    p === "/rpc" ||
+    p === "/events" ||
+    p === "/upload" ||
+    p === "/asset" ||
+    p.startsWith("/review-asset/") ||
+    p.startsWith("/remote-upload/");
+  const remote: HostTarget | null = "fp" in cfg ? cfg : null;
+  let resolvedBackend: Backend | null = remote ? remoteBackend(remote, () => switchTo(null)) : null;
+  const backendReady: Promise<Backend> = resolvedBackend
+    ? Promise.resolve(resolvedBackend)
+    : hostBackend(cfg as Config).then((b) => (resolvedBackend = b));
   const scheme: Protocol = remote ? session.fromPartition(REMOTE_PARTITION).protocol : protocol;
-  scheme.handle("elabox", (req) =>
-    req.url.startsWith(`${ORIGIN}/`) || req.url === ORIGIN
-      ? backend.handle(req)
-      : new Response("not found", { status: 404 }),
-  );
+  scheme.handle("elabox", (req) => {
+    if (!req.url.startsWith(`${ORIGIN}/`) && req.url !== ORIGIN) return new Response("not found", { status: 404 });
+    if (resolvedBackend) return resolvedBackend.handle(req);
+    const url = new URL(req.url);
+    // Serve static SPA assets immediately while hostBackend() initializes in parallel.
+    if (!isBackendPath(url.pathname)) return serveSpa(webDir, url);
+    return backendReady.then(
+      (b) => b.handle(req),
+      () => new Response("startup failed", { status: 503 }),
+    );
+  });
   const myComputerName = computerName();
   ipcMain.on("elabox:remote", (e) => (e.returnValue = { remote, computerName: myComputerName }));
   /** Whether the app's own page asks, not an attachment opened from it. */
@@ -556,19 +572,20 @@ async function main() {
     w.on("close", (e) => {
       if (quitting) return;
       e.preventDefault();
-      backend.hidden();
+      resolvedBackend?.hidden();
       if (opt["quit-on-close"]) electron.quit();
       else w.hide();
     });
     return w;
   };
   win = open();
+  const pageLoaded = new Promise<void>((r) => win.webContents.once("did-finish-load", () => r()));
   const show = () => {
     if (win.isDestroyed()) win = open();
     win.show();
     win.focus();
   };
-  backend.start(show);
+  // Register quit/signal handlers before awaiting backendReady so Cmd+Q or host switching works during startup.
   electron.on("activate", show);
   electron.on("before-quit", (e) => {
     if (quitting) return;
@@ -576,6 +593,7 @@ async function main() {
     void (async () => {
       // let the editor write its pending auto-save first; never drop unsaved text silently
       const saved =
+        !resolvedBackend ||
         win.isDestroyed() ||
         (await win.webContents
           .executeJavaScript("globalThis.elaboxFlush ? globalThis.elaboxFlush() : true")
@@ -595,7 +613,7 @@ async function main() {
         }
       }
       quitting = true;
-      await backend.close();
+      await resolvedBackend?.close();
       if (next !== undefined) {
         store({ remote: next });
         // the binary of an AppImage lies in a mount that goes away with this process
@@ -610,8 +628,23 @@ async function main() {
   process.on("SIGTERM", () => electron.quit());
   process.on("SIGINT", () => electron.quit());
 
+  let backend: Backend;
+  try {
+    backend = await backendReady;
+  } catch (e) {
+    if (quitting) return;
+    quitting = true;
+    if (!win.isDestroyed()) win.destroy();
+    throw e;
+  }
+  if (quitting) {
+    await backend.close();
+    return;
+  }
+  backend.start(show);
+
   if (smoke) {
-    await new Promise<void>((r) => win.webContents.once("did-finish-load", () => r()));
+    await pageLoaded;
     const renderer = (await win.webContents.executeJavaScript(
       remote ? remoteSmokeJs(smokePublish) : smokeJs(smokePublish),
     )) as object;

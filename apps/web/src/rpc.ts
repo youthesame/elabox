@@ -4,6 +4,7 @@ import {
   MAX_FILE,
   type AssetRef,
   type DesktopUpdateState,
+  type EntityType,
   type HostTarget,
   type RpcMethod,
   type RpcParams,
@@ -124,6 +125,7 @@ export function onServerEvent(f: Listener): () => void {
 // ---------- files ----------
 
 export const MAX_THUMB = 2 * 1024 * 1024;
+export const MAX_HOST_STRUCTURE_THUMB = 5 * 1024 * 1024;
 export const MAX_IMAGE = 15 * 1024 * 1024;
 const MAX_HEAD = 64 * 1024;
 
@@ -173,6 +175,12 @@ export function assetSrc(ref: AssetRef, max = MAX_IMAGE, localOnly = false): str
 const inTurn = limiter(3);
 const MAX_THUMBS = 60;
 let thumbGen = 0;
+const onDowngradeHooks: (() => void)[] = [];
+/** Register a cache clearer invoked when a remote session is downgraded to read-only (not on every `file.changed`). */
+export const onDowngrade = (f: () => void) => void onDowngradeHooks.push(f);
+export const forgetDowngraded = () => {
+  for (const f of onDowngradeHooks) f();
+};
 /** The last small pictures a paired device was sent. */
 const thumbs = new Map<string, string>();
 export const forgetThumbs = () => {
@@ -226,7 +234,46 @@ export function inlineAssets(html: string): { now: string; all: () => Promise<st
   return { now: fill(new Map()), all };
 }
 
-export const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+const catalogCache = new Map<EntityType, Promise<RpcResult<"catalog">>>();
+export const clearCatalogCache = () => catalogCache.clear();
+/** Cached catalog per entityType so switching notes/entries never repeats `catalog` RPCs. */
+export function cachedCatalog(entityType: EntityType): Promise<RpcResult<"catalog">> {
+  let p = catalogCache.get(entityType);
+  if (!p) {
+    p = rpc("catalog", { entityType }).catch((e) => {
+      if (catalogCache.get(entityType) === p) catalogCache.delete(entityType);
+      throw e;
+    });
+    catalogCache.set(entityType, p);
+  }
+  return p;
+}
+onTransport(clearCatalogCache);
+
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+  if (fromBase64) return fromBase64(base64);
+  const bin = atob(base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Direct binary chunk endpoint over Electron's in-process `elabox://` protocol (skips JSON + base64). */
+const isDirectBinary = () => !remote && typeof location !== "undefined" && location.protocol === "elabox:";
+function directChunkUrl(
+  ref: AssetRef,
+  offset: number,
+  length: number,
+  opts?: { version?: string; localOnly?: boolean },
+): string {
+  const base = urlOfRef(ref);
+  const sep = base.includes("?") ? "&" : "?";
+  const q = new URLSearchParams({ offset: String(offset), length: String(length) });
+  if (opts?.version !== undefined) q.set("version", opts.version);
+  if (opts?.localOnly) q.set("local", "1");
+  return `${base}${sep}${q.toString()}`;
+}
 
 /** UTF-8, or else Shift_JIS as instruments write it. `more`: the bytes stop mid-file, maybe inside a character. */
 export function decodeText(bytes: Uint8Array, more = false): string {
@@ -239,6 +286,14 @@ export function decodeText(bytes: Uint8Array, more = false): string {
 
 /** The first 64 KiB of a file as text; a line cut in two is left out. */
 export async function readHead(ref: AssetRef): Promise<{ text: string; more: boolean }> {
+  if (isDirectBinary()) {
+    const r = await fetch(directChunkUrl(ref, 0, MAX_HEAD));
+    if (!r.ok) throw new Error(await r.text());
+    const size = Number(r.headers.get("x-elabox-size") ?? "0");
+    const more = size > MAX_HEAD;
+    const text = decodeText(new Uint8Array(await r.arrayBuffer()), more);
+    return { text: more && text.includes("\n") ? text.slice(0, text.lastIndexOf("\n") + 1) : text, more };
+  }
   const a = await rpc("asset.get", { ...ref, offset: 0, length: MAX_HEAD });
   const more = a.size > MAX_HEAD;
   const text = decodeText(bytesOf(a.base64), more);
@@ -246,11 +301,24 @@ export async function readHead(ref: AssetRef): Promise<{ text: string; more: boo
 }
 
 /** A whole file, refused over `max` bytes; `localOnly`: also when the host would have to fetch it from eLabFTW. */
-export const readBytes = async (ref: AssetRef, max: number, localOnly = false) =>
-  bytesOf((await readChunks(ref, max, localOnly)).base64);
+export async function readBytes(ref: AssetRef, max: number, localOnly = false): Promise<Uint8Array> {
+  if (isDirectBinary()) {
+    const r = await fetch(directChunkUrl(ref, 0, max + 1, { localOnly }));
+    if (!r.ok) throw new Error(await r.text());
+    const size = Number(r.headers.get("x-elabox-size") ?? "0");
+    if (size > max) throw new Error("ファイルが大きすぎます");
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  return bytesOf((await readChunks(ref, max, localOnly)).base64);
+}
 
 /** The bytes from `begin` to `end` of a file that must not have changed since `version`. */
 export async function readRange(ref: AssetRef, version: string, begin: number, end: number): Promise<Uint8Array> {
+  if (isDirectBinary()) {
+    const r = await fetch(directChunkUrl(ref, begin, Math.max(0, end - begin), { version }));
+    if (!r.ok) throw new Error(await r.text());
+    return new Uint8Array(await r.arrayBuffer());
+  }
   const ask = rpcOfOneHost();
   const out = new Uint8Array(end - begin);
   for (let offset = begin; offset < end; offset += MAX_CHUNK) {

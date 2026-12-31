@@ -121,9 +121,11 @@ const RELAY_WORKER = existsSync(PACKAGED_RELAY_WORKER)
 
 type Handlers = { [M in RpcMethod]: (p: RpcMethods[M]["params"]) => Promise<RpcMethods[M]["result"]> };
 
-/** Entries asked for at once, and the most that are read of one kind. */
+/** Entries asked for at once, parallel page window, and the most that are read of one kind. */
 const LIST_PAGE = 100;
+const LIST_CONCURRENCY = 4;
 const MAX_LISTED = 50_000;
+const WATCH_DEBOUNCE_MS = 40;
 /** The largest image a card shows. */
 const CARD_IMAGE_MAX = 2 * 1024 * 1024;
 const FRESH_MAX = 20;
@@ -313,6 +315,24 @@ export async function createApp(cfg: AppConfig) {
     (note) => closed || emit({ type: "files.fresh", note }),
   );
   let watching = false;
+  let cachedNotePaths: Promise<string[]> | null = null;
+  const lastIndexedSig = new Map<string, string>();
+  /** File signatures written by this process (captured under the file lock), used solely to skip own fs.watch echoes. */
+  const ownSaveSigs = new Map<string, string>();
+  const getNotePaths = (): Promise<string[]> => {
+    if (!watching) return ws.notes();
+    if (!cachedNotePaths) {
+      const p = ws.notes().catch((e) => {
+        if (cachedNotePaths === p) cachedNotePaths = null;
+        throw e;
+      });
+      cachedNotePaths = p;
+    }
+    return cachedNotePaths;
+  };
+  const dropNotePathsCache = () => {
+    cachedNotePaths = null;
+  };
   /** `note` is in use: the research files it shows are watched. */
   const useFigures = (note: string, slots: { relPath: string }[]) => {
     if (watching)
@@ -573,7 +593,10 @@ export async function createApp(cfg: AppConfig) {
     const meta = readMeta(text);
     const info = await noteInfo(path);
     const n: NoteInfo = { ...info, text, meta, title: titleOf(path, text, meta), slots: slotsOf(path, text) };
-    index.putLocal(path, n.title, text, info.sig);
+    if (lastIndexedSig.get(path) !== info.sig) {
+      index.putLocal(path, n.title, text, info.sig);
+      lastIndexedSig.set(path, info.sig);
+    }
     useFigures(path, n.slots);
     return {
       path,
@@ -712,10 +735,17 @@ export async function createApp(cfg: AppConfig) {
   }
 
   /** A successful save is searchable at once (the file watcher may lag or not run). */
-  function saved(path: string, text: string, r: SaveResult): SaveResult {
+  function saved(path: string, text: string, r: SaveResult, sig: string | null = null, created = false): SaveResult {
     if (!r.ok) return r;
+    if (created) dropNotePathsCache();
+    const b = binding(path);
+    if (b?.kernel.job) void outbox.dispatch(b.id, { localEdit: { relPath: path, sha256: r.sha256 } });
     keepVersion(path, "local", text);
-    index.putLocal(path, titleOf(path, text), text);
+    index.putLocal(path, titleOf(path, text), text, sig);
+    if (sig) {
+      lastIndexedSig.set(path, sig);
+      ownSaveSigs.set(path, sig);
+    }
     useFigures(path, slotsOf(path, text));
     emit({ type: "notes.changed", path });
     return r;
@@ -787,11 +817,15 @@ export async function createApp(cfg: AppConfig) {
 
   /** Create the note file exclusively, then record its binding; without the binding the file goes too. */
   async function installNote(path: string, text: string, bind: () => void) {
-    await ws.create(path, text);
+    const sig = await ws.create(path, text);
+    dropNotePathsCache();
     try {
       bind();
       state.forgetNote(path); // of a note that had this name before
       keepVersion(path, "local", text);
+      index.putLocal(path, titleOf(path, text), text, sig);
+      lastIndexedSig.set(path, sig);
+      ownSaveSigs.set(path, sig);
     } catch (e) {
       await ws.removeIfHash(path, sha256(text)).catch(() => {});
       throw e;
@@ -919,7 +953,7 @@ export async function createApp(cfg: AppConfig) {
       utcOffset: -new Date().getTimezoneOffset(),
     }),
     "notes.list": async () => {
-      const paths = await ws.notes();
+      const paths = await getNotePaths();
       const all = scoped.bindings();
       const byPath = new Map<string, BindingRow>();
       const byEntity = new Map<string, BindingRow>();
@@ -933,7 +967,8 @@ export async function createApp(cfg: AppConfig) {
     "notes.open": async ({ path }) => open(path),
     "notes.save": async ({ path: raw, text, openSha256 }) => {
       const path = notePath(raw);
-      const r = saved(path, text, await ws.save(path, text, openSha256));
+      const { res, sig, created } = await ws.saveWithSig(path, text, openSha256);
+      const r = saved(path, text, res, sig, created);
       if (r.ok) await recordClaim(path, readMeta(text));
       return r;
     },
@@ -984,7 +1019,8 @@ export async function createApp(cfg: AppConfig) {
           const known = entryMeta(b.entityType, e);
           if (Object.hasOwn(rawMeta, "permissions")) known.read = known.write = undefined;
           const text = `${splitFrontmatter(setMeta(note.text, known)).front}\n${body}`;
-          const r = saved(path, text, await ws.save(path, text, note.sha256));
+          const { res, sig, created } = await ws.saveWithSig(path, text, note.sha256);
+          const r = saved(path, text, res, sig, created);
           if (!r.ok) throw new Error(`${path} changed while the entry was downloaded — try again`);
           return { source: text, localSlots: await review.localSlots(path, text, kept.base) };
         });
@@ -993,8 +1029,8 @@ export async function createApp(cfg: AppConfig) {
     },
     "notes.append": async ({ path: raw, text: appendText, openSha256 }) => {
       const path = await existingNote(raw);
-      const { res, nextText } = await ws.append(path, appendText, openSha256);
-      const out = saved(path, nextText, res);
+      const { res, nextText, sig, created } = await ws.append(path, appendText, openSha256);
+      const out = saved(path, nextText, res, sig, created);
       return out.ok ? { ok: true, path, sha256: out.sha256 } : out;
     },
     "notes.create": async ({ path: raw, title, entityType, body }) => {
@@ -1019,7 +1055,8 @@ export async function createApp(cfg: AppConfig) {
       if (meta.entity !== undefined && own?.entityType !== meta.entity && (own?.entityId || own?.kernel.job))
         throw new Error("only a draft can change between experiment and resource");
       const text = setMeta((await ws.read(path)).text, meta);
-      const r = saved(path, text, await ws.save(path, text, openSha256));
+      const { res, sig, created } = await ws.saveWithSig(path, text, openSha256);
+      const r = saved(path, text, res, sig, created);
       // `entity: experiments` is not written, being the default: the draft still has to become one
       if (r.ok) await recordClaim(path, { ...readMeta(text), ...(meta.entity && { entity: meta.entity }) });
       return r;
@@ -1082,6 +1119,9 @@ export async function createApp(cfg: AppConfig) {
         });
       });
       index.dropLocal(path);
+      lastIndexedSig.delete(path);
+      ownSaveSigs.delete(path);
+      dropNotePathsCache();
       compiledNotes.delete(path);
       useFigures(path, []);
       emit({ type: "notes.changed", path });
@@ -1185,27 +1225,43 @@ export async function createApp(cfg: AppConfig) {
       const entityType = assertEntityType(rawType);
       const known = index.ids(entityType);
       const listed = new Set<number>();
-      for (let offset = 0; offset < MAX_LISTED; offset += LIST_PAGE) {
-        const rows = await client.list(entityType, offset, LIST_PAGE);
-        index.tx(() => rows.forEach((r) => index.putEntity(entityType, r))); // one commit per page, never across `await`
+      let done = false;
+      const commitPage = (rows: ElabEntity[]) => {
+        if (rows.length) index.tx(() => rows.forEach((r) => index.putEntity(entityType, r))); // one commit per page, never across `await`
         rows.forEach((r) => listed.add(r.id));
-        if (rows.length < LIST_PAGE) {
-          // Verify candidates missing from the paged scan before pruning: an upstream delete mid-scan shifts offsets and can skip a live entry across a page boundary.
-          const pinned = new Set(scoped.pinIds(entityType));
-          const candidates = known.filter((id) => !listed.has(id) && !pinned.has(id));
-          const gone: number[] = [];
-          for (const id of candidates) {
-            try {
-              const live = await client.entity(entityType, id);
-              index.putEntity(entityType, live);
-              listed.add(id);
-            } catch (e) {
-              if (e instanceof HttpError && (e.status === 404 || e.status === 403 || e.status === 410)) gone.push(id);
-            }
+      };
+      // Page 0 first so small workspaces never issue speculative extra requests; larger ones fetch in parallel waves.
+      const first = await client.list(entityType, 0, LIST_PAGE);
+      commitPage(first);
+      if (first.length < LIST_PAGE) done = true;
+      for (let offset = LIST_PAGE; !done && offset < MAX_LISTED; offset += LIST_PAGE * LIST_CONCURRENCY) {
+        const offsets: number[] = [];
+        for (let k = 0; k < LIST_CONCURRENCY && offset + k * LIST_PAGE < MAX_LISTED; k++)
+          offsets.push(offset + k * LIST_PAGE);
+        const pages = await Promise.all(offsets.map((o) => client.list(entityType, o, LIST_PAGE)));
+        for (const rows of pages) {
+          commitPage(rows);
+          if (rows.length < LIST_PAGE) {
+            done = true;
+            break;
           }
-          index.dropEntities(entityType, gone);
-          break;
         }
+      }
+      if (done) {
+        // Verify candidates missing from the paged scan before pruning: an upstream delete mid-scan shifts offsets and can skip a live entry across a page boundary.
+        const pinned = new Set(scoped.pinIds(entityType));
+        const candidates = known.filter((id) => !listed.has(id) && !pinned.has(id));
+        const gone: number[] = [];
+        for (const id of candidates) {
+          try {
+            const live = await client.entity(entityType, id);
+            index.putEntity(entityType, live);
+            listed.add(id);
+          } catch (e) {
+            if (e instanceof HttpError && (e.status === 404 || e.status === 403 || e.status === 410)) gone.push(id);
+          }
+        }
+        index.dropEntities(entityType, gone);
       }
       emit({ type: "remote.changed" });
       return { count: listed.size };
@@ -1477,6 +1533,7 @@ export async function createApp(cfg: AppConfig) {
   const noteSet = new Set(notePaths);
   const staleLocal: string[] = [];
   for (const ref of existingLocal.keys()) if (!noteSet.has(ref)) staleLocal.push(ref);
+  for (const [ref, sig] of existingLocal) if (sig && noteSet.has(ref)) lastIndexedSig.set(ref, sig);
   const toIndex = (
     await Promise.all(
       notePaths.map(async (p) => {
@@ -1493,7 +1550,10 @@ export async function createApp(cfg: AppConfig) {
   if (staleLocal.length || toIndex.length) {
     index.tx(() => {
       for (const p of staleLocal) index.dropLocal(p);
-      for (const n of toIndex) index.putLocal(n.p, n.title, n.text, n.sig);
+      for (const n of toIndex) {
+        index.putLocal(n.p, n.title, n.text, n.sig);
+        lastIndexedSig.set(n.p, n.sig);
+      }
     });
   }
 
@@ -1511,6 +1571,7 @@ export async function createApp(cfg: AppConfig) {
     binding,
     upload: assets.upload,
     readVisibleAsset: (path: string, max?: number) => ws.readBytes(filePath(path), max),
+    readAssetChunk: assets.readAsset,
     reviewAsset: review.reviewAsset,
     uploadFile: assets.uploadFile,
     localUpload: assets.localUpload,
@@ -1575,6 +1636,7 @@ export async function createApp(cfg: AppConfig) {
      */
     watch() {
       const goneTimers = new Map<string, ReturnType<typeof setTimeout>>();
+      const watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
       const clearGone = (rel?: string) => {
         if (rel !== undefined) {
           clearTimeout(goneTimers.get(rel));
@@ -1584,41 +1646,69 @@ export async function createApp(cfg: AppConfig) {
         for (const t of goneTimers.values()) clearTimeout(t);
         goneTimers.clear();
       };
+      const clearWatch = () => {
+        for (const t of watchTimers.values()) clearTimeout(t);
+        watchTimers.clear();
+      };
       const notes = ws.watch((rel) => {
         if (closed) return;
         if (rel.endsWith(".md")) {
           clearGone(rel);
-          let b: BindingRow | null = null;
-          try {
-            b = binding(rel);
-          } catch {
-            /* a hidden path is never a note */
-          }
-          if (b?.kernel.job) void outbox.dispatch(b.id, { localEdit: { relPath: rel, sha256: "" } });
-          // a read in flight when `close()` runs must not touch the closed SQLite index
-          void readNote(rel)
-            .then(() => noteInfo(rel))
-            .then(
-              (n) => {
-                if (closed) return;
-                clearGone(rel);
-                index.putLocal(rel, n.title, n.text, n.sig);
-              },
-              () => {
-                if (closed) return;
-                index.dropLocal(rel);
-                clearGone(rel);
-                const t = setTimeout(() => {
-                  goneTimers.delete(rel);
-                  if (!closed && !existsSync(join(cfg.notesDir, rel))) state.detachNotePath(rel);
-                }, 250);
-                t.unref();
-                goneTimers.set(rel, t);
-              },
-            );
+          // Coalesce bursts within one fixed window rather than resetting the timer on every event,
+          // so continuous external writes cannot starve indexing or change notifications.
+          if (watchTimers.has(rel)) return;
+          const t = setTimeout(() => {
+            watchTimers.delete(rel);
+            if (closed) return;
+            void (async () => {
+              const curSig = await ws.fileSig(rel).catch(() => null);
+              // Own saves already dispatched localEdit, indexed, and emitted `notes.changed` with this exact file signature.
+              if (curSig !== null && ownSaveSigs.get(rel) === curSig) return;
+              ownSaveSigs.delete(rel);
+              dropNotePathsCache();
+              let b: BindingRow | null = null;
+              try {
+                b = binding(rel);
+              } catch {
+                /* a hidden path is never a note */
+              }
+              if (b?.kernel.job) void outbox.dispatch(b.id, { localEdit: { relPath: rel, sha256: "" } });
+              // a read in flight when `close()` runs must not touch the closed SQLite index
+              await readNote(rel)
+                .then(() => noteInfo(rel))
+                .then(
+                  (n) => {
+                    if (closed) return;
+                    clearGone(rel);
+                    index.putLocal(rel, n.title, n.text, n.sig);
+                    lastIndexedSig.set(rel, n.sig);
+                  },
+                  () => {
+                    if (closed) return;
+                    index.dropLocal(rel);
+                    lastIndexedSig.delete(rel);
+                    ownSaveSigs.delete(rel);
+                    dropNotePathsCache();
+                    clearGone(rel);
+                    const gt = setTimeout(() => {
+                      goneTimers.delete(rel);
+                      if (!closed && !existsSync(join(cfg.notesDir, rel))) state.detachNotePath(rel);
+                    }, 250);
+                    gt.unref();
+                    goneTimers.set(rel, gt);
+                  },
+                );
+              if (!closed) emit({ type: "notes.changed", path: rel });
+            })();
+          }, WATCH_DEBOUNCE_MS);
+          t.unref();
+          watchTimers.set(rel, t);
+          return;
         }
+        // Any non-.md event may be a renamed/moved folder (including dotted names like `v1.2`), so invalidate the note-path cache.
+        dropNotePathsCache();
         // a path without an extension is most likely a folder, whose notes came or went with it
-        emit({ type: rel.endsWith(".md") || !extname(rel) ? "notes.changed" : "file.changed", path: rel });
+        emit({ type: !extname(rel) ? "notes.changed" : "file.changed", path: rel });
       });
       watching = true;
       let there = ws.researchState;
@@ -1633,7 +1723,9 @@ export async function createApp(cfg: AppConfig) {
       return {
         close() {
           watching = false;
+          dropNotePathsCache();
           clearGone();
+          clearWatch();
           clearInterval(rootCheck);
           notes.close();
           figures.close();

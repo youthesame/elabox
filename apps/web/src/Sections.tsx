@@ -1,5 +1,7 @@
 import {
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -48,14 +50,15 @@ import {
 } from "./library.ts";
 import type { IconName } from "./icons.ts";
 import { lookup } from "./lookup.ts";
-import { StructureThumb, useMaxThumb } from "./Molecule.tsx";
-import { useNear } from "./Pdf.tsx";
+import { useNear } from "./near.ts";
 import { dismissPeek, peekOn } from "./PeekCard.tsx";
 import { AssetImage } from "./Previews.tsx";
 import { StatusDot } from "./rows.tsx";
-import { MAX_THUMB, downloadAsset, onServerEvent, rpc } from "./rpc.ts";
+import { MAX_HOST_STRUCTURE_THUMB, MAX_THUMB, downloadAsset, onServerEvent, rpc } from "./rpc.ts";
 import { Icon, IconButton, MenuItem, PopButton, isEnter, toast, useAccess, useRefresh } from "./ui.tsx";
 import { tr, trError, trKind, trPeek, type Words } from "./i18n.ts";
+
+const StructureThumb = lazy(() => import("./Molecule.tsx").then((m) => ({ default: m.StructureThumb })));
 
 const CommentTimeline = ({ comments }: { comments: ElabComment[] }) => (
   <ol className="timeline">
@@ -454,7 +457,7 @@ function FileCard(p: FileProps) {
       }),
     [versionKey({ file, version: "" })],
   );
-  const maxStructure = useMaxThumb();
+  const maxStructure = useAccess() === "host" ? MAX_HOST_STRUCTURE_THUMB : MAX_THUMB;
   const structure =
     structureFormat(name) !== null && p.version !== broken && drawable(maxStructure) ? p.version : undefined;
   const icon = <Icon name={fileIcon(name)} />;
@@ -465,13 +468,15 @@ function FileCard(p: FileProps) {
         {image ? (
           <AssetImage of={file} max={MAX_THUMB} localOnly fallback={icon} />
         ) : structure !== undefined ? (
-          <StructureThumb
-            of={file}
-            name={name}
-            version={structure}
-            onOpen={() => p.onOpen(p.target)}
-            onFail={() => setBroken(structure)}
-          />
+          <Suspense fallback={icon}>
+            <StructureThumb
+              of={file}
+              name={name}
+              version={structure}
+              onOpen={() => p.onOpen(p.target)}
+              onFail={() => setBroken(structure)}
+            />
+          </Suspense>
         ) : peek?.excerpt ? (
           <pre className="gist">{peek.excerpt}</pre>
         ) : (
@@ -709,7 +714,6 @@ export function EntryPicker({ entries, onPick }: { entries: Item[]; onPick: (ref
 /** What a note carries besides its text: its `attachments:`, and uploads that exist only in eLabFTW. */
 export function Attachments({
   path,
-  sha256,
   files,
   entity,
   onOpen,
@@ -718,7 +722,6 @@ export function Attachments({
   onDetach,
 }: {
   path: string;
-  sha256: string;
   /** Logical paths of the note's `attachments:`. */
   files: string[];
   entity: RemoteRef | null;
@@ -728,12 +731,15 @@ export function Attachments({
   onEmpty?: (empty: boolean) => void;
   onDetach?: (file: string) => void;
 }) {
+  const filesKey = files.join("\0");
+  const needAttachments = files.length > 0 || entity !== null;
   const [list] = useRefresh(
-    () => rpc("attachments.list", { path }),
-    [path, sha256],
+    () => (needAttachments ? rpc("attachments.list", { path }) : Promise.resolve({ local: [], remote: [] })),
+    [path, filesKey, entity?.entityType, entity?.id],
     (ev) =>
-      ev.type === "notes.changed" ||
-      (ev.type === "file.changed" && (ev.path === RESEARCH || files.includes(ev.path))) ||
+      (needAttachments &&
+        ((ev.type === "notes.changed" && (ev.path === path || !ev.path.endsWith(".md"))) ||
+          (ev.type === "file.changed" && (ev.path === RESEARCH || files.includes(ev.path))))) ||
       upstream(path)(ev),
   );
   const local = new Map(list?.local.map((a) => [a.relPath, a]));
@@ -811,7 +817,6 @@ export function Comments({
 /** Sections under a note: steps, attachments, links, bookings, backlinks, comments, and adders when editable. */
 export function NoteSections({
   path,
-  sha256,
   files,
   entity,
   explicitLinks,
@@ -830,7 +835,6 @@ export function NoteSections({
   onStepsChange,
 }: {
   path: string;
-  sha256: string;
   files: string[];
   entity: RemoteRef | null;
   explicitLinks: string[];
@@ -910,7 +914,6 @@ export function NoteSections({
       <Attachments
         onOpen={onOpen}
         path={path}
-        sha256={sha256}
         files={files}
         entity={entity}
         onAdd={readOnly ? undefined : onFiles}

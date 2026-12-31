@@ -43,7 +43,7 @@ import { PeekHost, dismissPeek, isPeekShown } from "./PeekCard.tsx";
 import { FigureCtx, closePreview } from "./Previews.tsx";
 import { PublishSheet } from "./PublishSheet.tsx";
 import { useReview, type EditorApi, type EditorState } from "./review.ts";
-import { onServerEvent, rpc } from "./rpc.ts";
+import { cachedCatalog, clearCatalogCache, onServerEvent, rpc } from "./rpc.ts";
 import { RailCtx, type RailView } from "./Sections.tsx";
 import { SettingsView, type SettingsTab } from "./SettingsView.tsx";
 import {
@@ -126,6 +126,7 @@ function useReport(host: boolean, viewId: string, note: UiReportParams["note"], 
 
 /** Local notes and eLabFTW entries. The server's copy of the entries is brought up to date on start and on reconnect. */
 function useLibrary(canEdit: boolean) {
+  useEffect(() => () => clearCatalogCache(), []);
   const rootMoved = (ev: ServerEvent) => ev.type === "file.changed" && ev.path === RESEARCH;
   const [session, , sessionError] = useRefresh(
     () => rpc("session.info", {}),
@@ -137,7 +138,7 @@ function useLibrary(canEdit: boolean) {
     [],
     (ev) => ev.type === "notes.changed" || ev.type === "publish.changed" || rootMoved(ev),
   );
-  const [remote, reload] = useRefresh<RemoteSummary[]>(
+  const [remote] = useRefresh<RemoteSummary[]>(
     async () =>
       (
         await Promise.all([
@@ -149,22 +150,26 @@ function useLibrary(canEdit: boolean) {
     (ev) => ev.type === "remote.changed" || ev.type === "publish.changed",
   );
   const online = session?.online;
+  const wasOffline = useRef(false);
   useEffect(() => {
+    if (online === false) wasOffline.current = true;
     if (!online || !canEdit) return;
+    if (wasOffline.current) {
+      wasOffline.current = false;
+      clearCatalogCache();
+    }
     void Promise.allSettled([
       rpc("remote.refresh", { entityType: "experiments" }),
       rpc("remote.refresh", { entityType: "items" }),
-    ]).then((res) => {
-      if (res.some((r) => r.status === "fulfilled")) reload();
-    });
-  }, [online, canEdit, reload]);
+    ]);
+  }, [online, canEdit]);
   const [statuses] = useRefresh(
     async () => {
-      const of = (entityType: EntityType) => rpc("catalog", { entityType }).then((c) => c.statuses);
+      const of = (entityType: EntityType) => cachedCatalog(entityType).then((c) => c.statuses);
       const [experiments, items] = await Promise.all([of("experiments"), of("items")]);
       return { experiments, items };
     },
-    [online],
+    [online === true],
     () => false, // colours change with the catalog, not with the notes
   );
   const items = useMemo(

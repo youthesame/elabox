@@ -1,4 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { Card, RpcResult, SearchHit } from "@elabox/protocol";
 import { useCards } from "./cards.ts";
 import { Gallery } from "./Gallery.tsx";
@@ -520,7 +530,8 @@ export const Navigator = memo(function Navigator({
   const [width, setWidth] = usePersisted("elabox.sideWidth", SIDE_WIDTH);
   const [dragging, setDragging] = useState(false);
   const list = useRef<HTMLDivElement>(null);
-  const q = query.trim();
+  const deferredQuery = useDeferredValue(query);
+  const q = deferredQuery.trim();
   const [searchRev, setSearchRev] = useState(0);
   useEffect(() => {
     if (!q) return;

@@ -3,7 +3,6 @@ import { rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { DesktopUpdateState } from "@elabox/protocol";
 import { app, shell, type AuthInfo } from "electron";
-import electronUpdater from "electron-updater";
 import type { DownloadUpdateOptions } from "electron-updater/out/AppUpdater.js";
 import type { ElectronHttpExecutor, LoginCallback } from "electron-updater/out/electronHttpExecutor.js";
 import type { ProxyLogin } from "./transport.ts";
@@ -13,36 +12,6 @@ const FIRST_CHECK_MS = 15_000;
 const CHECK_MS = 30 * 60_000;
 /** How long the installer may take to start. Squirrel.Mac unpacks and verifies the whole app before it does. */
 const INSTALL_MS = process.platform === "darwin" ? 120_000 : 5_000;
-
-/**
- * Squirrel.Mac replaces only an app signed with a Developer ID. For any other, this fetches the disk image of the
- * release into the downloads folder, checked against the SHA-512 of the manifest, for the user to open.
- */
-class DiskImageUpdater extends electronUpdater.MacUpdater {
-  declare private readonly httpExecutor: ElectronHttpExecutor;
-
-  protected override async doDownloadUpdate(options: DownloadUpdateOptions) {
-    const { info, provider } = options.updateInfoAndProvider;
-    const arm64 = process.arch === "arm64" || app.runningUnderARM64Translation;
-    const files = electronUpdater.MacUpdater.filterFilesForArch(provider.resolveFiles(info), arm64);
-    const image = files.find((f) => f.url.pathname.endsWith(".dmg"));
-    if (!image) return { updateFile: "" };
-    const file = join(app.getPath("downloads"), basename(image.url.pathname));
-    const part = `${file}.part`;
-    try {
-      await this.httpExecutor.download(image.url, part, {
-        headers: options.requestHeaders,
-        cancellationToken: options.cancellationToken,
-        sha512: image.info.sha512,
-        onProgress: (p) => this.emit("download-progress", p),
-      });
-      await rename(part, file);
-    } finally {
-      await rm(part, { force: true });
-    }
-    return { updateFile: file };
-  }
-}
 
 /** Whether a downloaded version can take the place of this one by itself. */
 const replaceable = () =>
@@ -76,7 +45,57 @@ export interface UpdaterOptions {
 }
 
 export async function createUpdater({ feed, poll, login, send, open, restart }: UpdaterOptions) {
-  const inPlace = await replaceable();
+  // Unpackaged runs without a dev feed never activate autoUpdater; skip importing electron-updater and spawning codesign.
+  if (!app.isPackaged && !feed) {
+    const state: DesktopUpdateState = {
+      enabled: false,
+      status: "idle",
+      currentVersion: app.getVersion(),
+      availableVersion: null,
+      releaseNotes: null,
+      releaseUrl: null,
+      percent: null,
+      installKind: process.platform === "darwin" ? "open" : "restart",
+      error: null,
+    };
+    return {
+      state: () => state,
+      async act() {},
+      quitAndInstall() {
+        app.quit();
+      },
+    };
+  }
+  const [{ default: electronUpdater }, inPlace] = await Promise.all([import("electron-updater"), replaceable()]);
+  /**
+   * Squirrel.Mac replaces only an app signed with a Developer ID. For any other, this fetches the disk image of the
+   * release into the downloads folder, checked against the SHA-512 of the manifest, for the user to open.
+   */
+  class DiskImageUpdater extends electronUpdater.MacUpdater {
+    declare private readonly httpExecutor: ElectronHttpExecutor;
+
+    protected override async doDownloadUpdate(options: DownloadUpdateOptions) {
+      const { info, provider } = options.updateInfoAndProvider;
+      const arm64 = process.arch === "arm64" || app.runningUnderARM64Translation;
+      const files = electronUpdater.MacUpdater.filterFilesForArch(provider.resolveFiles(info), arm64);
+      const image = files.find((f) => f.url.pathname.endsWith(".dmg"));
+      if (!image) return { updateFile: "" };
+      const file = join(app.getPath("downloads"), basename(image.url.pathname));
+      const part = `${file}.part`;
+      try {
+        await this.httpExecutor.download(image.url, part, {
+          headers: options.requestHeaders,
+          cancellationToken: options.cancellationToken,
+          sha512: image.info.sha512,
+          onProgress: (p) => this.emit("download-progress", p),
+        });
+        await rename(part, file);
+      } finally {
+        await rm(part, { force: true });
+      }
+      return { updateFile: file };
+    }
+  }
   const updater = inPlace ? electronUpdater.autoUpdater : new DiskImageUpdater();
   updater.logger = null;
   updater.autoDownload = false;

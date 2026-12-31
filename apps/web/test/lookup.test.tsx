@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_CHUNK, type ServerEvent } from "@elabox/protocol";
 import { lookup } from "../src/lookup.ts";
-import { useNear } from "../src/Pdf.tsx";
+import { useNear } from "../src/near.ts";
 import {
   Disconnected,
   inlineAssets,

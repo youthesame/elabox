@@ -152,7 +152,7 @@ export function createDirect(d: DirectDeps) {
     const path = (req.url ?? "").split("?")[0]!;
     if (req.method !== "GET" || !/^\/t(\/|$)/.test(path) || !(await onTailnet(req))) return res.writeHead(404).end();
     if (path === "/t") return res.writeHead(302, { Location: "/t/" }).end();
-    const r = serveSpa(d.webDir, new URL(path.slice(2), "http://spa"));
+    const r = await serveSpa(d.webDir, new URL(path.slice(2), "http://spa"));
     const type = r.headers.get("content-type")!;
     res.writeHead(r.status, {
       "Content-Type": type,

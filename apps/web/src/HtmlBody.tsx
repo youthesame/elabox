@@ -3,7 +3,8 @@ import type { ElabUpload } from "@elabox/protocol";
 import { BookmarksCtx, bookmarkClass, bookmarks } from "./Bookmark.tsx";
 import type { Target } from "./library.ts";
 import { dismissOn, dismissPeek, linkTarget, peekOn, peekTarget } from "./PeekCard.tsx";
-import { previewDoc, renderMath } from "./preview.ts";
+import { hasMath, previewDoc, renderMath } from "./preview.ts";
+import { katexSync, loadKatex } from "./katex.ts";
 import { openPicture, openPreview } from "./Previews.tsx";
 import { inlineAssets, refOfUrl } from "./rpc.ts";
 import { useTheme } from "./ui.tsx";
@@ -43,7 +44,19 @@ export function HtmlBody({
   onOpen: OpenLink;
 }) {
   const theme = useTheme();
-  const shown = useInlined(useMemo(() => renderMath(html), [html]));
+  const [katexReady, setKatexReady] = useState(() => katexSync() !== null);
+  useEffect(() => {
+    if (katexReady || !hasMath(html)) return;
+    let live = true;
+    void loadKatex().then(
+      () => live && setKatexReady(true),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [html, katexReady]);
+  const shown = useInlined(useMemo(() => renderMath(html), [html, katexReady]));
   const open = useRef(onOpen);
   open.current = onOpen;
   const targetOf = useRef((_a: Element): Target | null => null);

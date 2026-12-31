@@ -1,16 +1,14 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import type { AssetRef } from "@elabox/protocol";
 import { useNoteHtml } from "./EntryPane.tsx";
 import { CSV_RE, IMAGE_RE, OFFICE_RE, PDF_RE, TEXT_RE, dirName, structureFormat } from "./files.ts";
 import { HtmlBody, type OpenLink } from "./HtmlBody.tsx";
 import type { FileTarget } from "./library.ts";
-import { Molecule } from "./Molecule.tsx";
-import { Office } from "./Office.tsx";
-import { Pdf } from "./Pdf.tsx";
 import { dismissPeek } from "./PeekCard.tsx";
 import {
   AssetImage,
   CsvGrid,
+  Loading,
   WithHead,
   closePreview,
   openPreview,
@@ -18,6 +16,10 @@ import {
   usePreviewed,
   type Head,
 } from "./Previews.tsx";
+
+const Molecule = lazy(() => import("./Molecule.tsx").then((m) => ({ default: m.Molecule })));
+const Office = lazy(() => import("./Office.tsx").then((m) => ({ default: m.Office })));
+const Pdf = lazy(() => import("./Pdf.tsx").then((m) => ({ default: m.Pdf })));
 import { downloadAsset, onServerEvent } from "./rpc.ts";
 import { copyPath, fileIcon } from "./Sections.tsx";
 import { Empty, Icon, IconButton, Sheet, toast, useAccess } from "./ui.tsx";
@@ -65,9 +67,24 @@ export function FileView({
 }) {
   const key = JSON.stringify(of);
   if (image || IMAGE_RE.test(name)) return <AssetImage key={key} of={of} className="preview-image" alt={name} />;
-  if (structureFormat(name)) return <Molecule key={key} of={of} name={name} large={large} />;
-  if (PDF_RE.test(name)) return <Pdf key={key} of={of} name={name} />;
-  if (OFFICE_RE.test(name)) return <Office key={key} of={of} name={name} large={large} />;
+  if (structureFormat(name))
+    return (
+      <Suspense fallback={<Loading />}>
+        <Molecule key={key} of={of} name={name} large={large} />
+      </Suspense>
+    );
+  if (PDF_RE.test(name))
+    return (
+      <Suspense fallback={<Loading />}>
+        <Pdf key={key} of={of} name={name} />
+      </Suspense>
+    );
+  if (OFFICE_RE.test(name))
+    return (
+      <Suspense fallback={<Loading />}>
+        <Office key={key} of={of} name={name} large={large} />
+      </Suspense>
+    );
   if (CSV_RE.test(name))
     return (
       <WithHead key={key} of={of}>

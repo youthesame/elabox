@@ -116,15 +116,31 @@ interface Before {
   text: string;
 }
 
-/** What the links and figures in the text point to, in order (memoized per immutable ProseMirror doc). */
+/** What the links and figures in the text point to, in order (memoized per immutable top-level block + doc). */
+const blockHrefs = new WeakMap<PMNode, string[]>();
+function hrefsOfBlock(block: PMNode): string[] {
+  let hit = blockHrefs.get(block);
+  if (hit) return hit;
+  const out: string[] = [];
+  if (block.type.name === "figure") {
+    out.push(String(block.attrs.src));
+  } else {
+    block.descendants((n) => {
+      if (n.type.name === "figure") out.push(String(n.attrs.src));
+      for (const m of n.marks) if (m.type.name === "link") out.push(String(m.attrs.href));
+    });
+  }
+  blockHrefs.set(block, out);
+  return out;
+}
 const docHrefs = new WeakMap<PMNode, string[]>();
 function hrefs(doc: PMNode): string[] {
   const hit = docHrefs.get(doc);
   if (hit) return hit;
   const out = new Set<string>();
-  doc.descendants((n) => {
-    if (n.type.name === "figure") out.add(String(n.attrs.src));
-    for (const m of n.marks) if (m.type.name === "link") out.add(String(m.attrs.href));
+  doc.forEach((child) => {
+    const hs = hrefsOfBlock(child);
+    for (let i = 0; i < hs.length; i++) out.add(hs[i]!);
   });
   const arr = [...out];
   docHrefs.set(doc, arr);
@@ -402,6 +418,7 @@ export function NoteEditor({
   const hiddenRef = useRef(Boolean(hidden));
   hiddenRef.current = Boolean(hidden);
   const docEpoch = useRef(0);
+  const savedSnap = useRef<{ docSize: number; front: string; mode: "rich" | "raw" } | null>(null);
   const docs = useRef<{ doc: PMNode; loaded: Loaded }[]>([]).current;
   const rememberDoc = useCallback(
     (doc: PMNode, loaded: Loaded) => {
@@ -439,15 +456,16 @@ export function NoteEditor({
   const loadRich = useCallback(
     (text: string, resetHistory = true): boolean => {
       const { front, body } = splitFrontmatter(text);
-      const why = segment(body).rawFallback;
+      const seg = segment(body);
+      const why = seg.rawFallback;
       setFallback(why);
       if (why) return false;
-      const loaded = load(body, editor.schema);
-      editor.commands.setContent(loaded.doc, { emitUpdate: false });
+      const loaded = load(body, editor.schema, seg);
       if (resetHistory) {
-        // a fresh state has an empty history: ⌘Z never goes back past what was loaded
-        const { doc, plugins } = editor.state;
-        editor.view.updateState(DocState.create({ doc, plugins }));
+        // a fresh state has an empty history: ⌘Z never goes back past what was loaded, and skips a second JSON->PMNode pass
+        editor.view.updateState(DocState.create({ doc: loaded.pmDoc, plugins: editor.state.plugins }));
+      } else {
+        editor.commands.setContent(loaded.doc, { emitUpdate: false });
       }
       remember(loaded, editor.state.doc);
       rememberDoc(editor.state.doc, loaded);
@@ -541,6 +559,21 @@ export function NoteEditor({
 
   Object.assign(saveIo, {
     live: current,
+    fastDirty: () => {
+      const snap = savedSnap.current;
+      if (!snap || modeRef.current !== "rich" || snap.mode !== "rich") return false;
+      return editor.state.doc.content.size !== snap.docSize || base.current.front !== snap.front;
+    },
+    onSaved: (savedText) => {
+      savedSnap.current =
+        current() === savedText
+          ? {
+              docSize: editor.state.doc.content.size,
+              front: base.current.front,
+              mode: modeRef.current,
+            }
+          : null;
+    },
     write: (text, openSha256) => rpc("notes.save", { path, text, openSha256 }),
     read: async () => {
       const n = await rpc("notes.open", { path }, { fresh: true });
@@ -1281,7 +1314,7 @@ export function NoteEditor({
               {mode === "rich" && !readOnly && <TableHandles editor={editor} />}
             </div>
             <div className="tail" onClick={writeAtEnd} />
-            {mode === "rich" && !readOnly && !hidden && fresh[path] && (
+            {mode === "rich" && !readOnly && !hidden && session?.research === "connected" && fresh[path] && (
               <FreshBar
                 path={path}
                 known={fresh[path]}
@@ -1294,7 +1327,6 @@ export function NoteEditor({
           </div>
           <NoteSections
             path={path}
-            sha256={save.sha256}
             files={files}
             entity={entity}
             explicitLinks={explicit}

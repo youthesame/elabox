@@ -22,6 +22,7 @@ import { escapeHtml } from "../preview.ts";
 
 export interface Loaded {
   doc: JSONContent;
+  pmDoc: PMNode;
   seg: Segmented;
   body: string;
   /** Each top-level node as loaded, by `orig` index. */
@@ -230,28 +231,35 @@ const raw = (source: string): JSONContent => ({
 });
 
 /** Parse a note body. Nodes the schema rejects degrade to `rawBlock` (never to lost content). */
-export function load(body: string, schema: Schema): Loaded {
-  const seg = segment(body);
-  const valid = (n: JSONContent) => {
-    try {
-      schema.nodeFromJSON(n).check();
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const content = seg.blocks.map((b, i) => {
+export function load(body: string, schema: Schema, preSegmented?: Segmented): Loaded {
+  const seg = preSegmented ?? segment(body);
+  const content: JSONContent[] = [];
+  const pmNodes: PMNode[] = [];
+  for (let i = 0; i < seg.blocks.length; i++) {
+    const b = seg.blocks[i]!;
     let n: JSONContent;
     try {
       n = b.opaque && b.tokens.length !== 1 ? raw(blockSource(seg, b)) : block(b.tokens);
     } catch {
       n = raw(blockSource(seg, b));
     }
-    if (!valid(n)) n = raw(blockSource(seg, b));
-    return { ...n, attrs: { ...n.attrs, orig: i } };
-  });
+    let withOrig: JSONContent = { ...n, attrs: { ...n.attrs, orig: i } };
+    let pm: PMNode;
+    try {
+      pm = schema.nodeFromJSON(withOrig);
+      pm.check();
+    } catch {
+      withOrig = { ...raw(blockSource(seg, b)), attrs: { orig: i } };
+      pm = schema.nodeFromJSON(withOrig);
+    }
+    content.push(withOrig);
+    pmNodes.push(pm);
+  }
+  const docContent = content.length ? content : [{ type: "paragraph" }];
+  const pmDoc = schema.topNodeType.create(null, pmNodes.length ? pmNodes : [schema.nodes.paragraph!.create()]);
   return {
-    doc: { type: "doc", content: content.length ? content : [{ type: "paragraph" }] },
+    doc: { type: "doc", content: docContent },
+    pmDoc,
     seg,
     body,
     originals: new Map(),
