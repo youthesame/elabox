@@ -34,19 +34,22 @@ Frames are opened and checked in order but answered concurrently, so a slow revi
 
 ## Ways in
 
-| Way                        | Identity                                    | Encryption                    | Decided by                   |
-| -------------------------- | ------------------------------------------- | ----------------------------- | ---------------------------- |
-| Pairing, direct or relayed | Ed25519 device key, confirmed with 6 digits | E2EE                          | `relayStep`, proved in Lean  |
-| One-time invite            | Device key plus a 24-hour token             | E2EE                          | TypeScript, `direct.test.ts` |
-| Own Tailscale device       | `tailscale whois`                           | Tailscale; also E2EE on `/ws` | TypeScript, `direct.test.ts` |
+| Way                        | Identity                                        | Encryption                    | Decided by                   |
+| -------------------------- | ----------------------------------------------- | ----------------------------- | ---------------------------- |
+| Pairing, direct or relayed | ECDSA P-384 device key, confirmed with 6 digits | E2EE                          | `relayStep`, proved in Lean  |
+| One-time invite            | Device key plus a 24-hour token                 | E2EE                          | TypeScript, `direct.test.ts` |
+| Own Tailscale device       | `tailscale whois`                               | Tailscale; also E2EE on `/ws` | TypeScript, `direct.test.ts` |
 
 An invite is used up in the same transaction that registers its device, and only its SHA-256 is stored. A Tailscale login is never written to `relay_device`. Losing or replacing the relay ends only the relay's sessions and keeps the devices.
 
 ## Handshake and the 6 digits
 
-`packages/protocol/src/e2ee.ts` uses one handshake for the first pairing and every reconnect. Both sides know each other by the fingerprint of an Ed25519 key. The session uses X25519, HKDF-SHA-256, and one AES-256-GCM key per direction. Each frame's counter strictly increases, so replayed and reordered frames are refused.
+`packages/protocol/src/e2ee.ts` uses one versioned handshake (`v: 2`) for the first pairing and every reconnect. Both sides know each other by the SHA-256 fingerprint of an ECDSA P-384 key. The session combines ECDH P-384 and ML-KEM-1024 via HKDF-SHA-384 into one AES-256-GCM key per direction. Each frame's counter strictly increases, so replayed and reordered frames are refused.
 
-The 6 digits are derived from the whole transcript, including both long-term keys. The device commits to its inputs before it sees the host's, so neither side can search for a matching code.
+The transcript is hashed in two stages with SHA-384:
+
+- `t1` binds both long-term keys, both ephemeral ECDH P-384 keys, the host's ML-KEM-1024 encapsulation key (`ek`), both nonces, and the device name. The device commits to its inputs in `hello` before seeing the host's, and the 6 digits are derived strictly from `t1`, so neither side can grind the ML-KEM ciphertext (`ct`) to search for a matching code.
+- `t2` hashes `t1` together with `ct` and is used for both ECDSA P-384 signatures and the HKDF-SHA-384 salt.
 
 The pairing window is open exactly as long as its dialog, and for 10 minutes at most. At most three devices can wait for a decision.
 
@@ -54,11 +57,11 @@ The pairing window is open exactly as long as its dialog, and for 10 minutes at 
 
 By default no port is open beyond loopback. Turning on connections from other devices opens one, TCP and UDP with the same number (`direct.ts`). It never serves `/rpc`, `/asset`, `/upload`, or `/events`.
 
-| Path    | Serves                                   | Required                                                                                            |
-| ------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `/t/…`  | The built interface                      | The Tailscale address, and a `Host` that is one of this computer's own names, against DNS rebinding |
-| `/t/ws` | Plain JSON inside Tailscale's encryption | The same, plus the page's exact `Origin`                                                            |
-| `/ws`   | Desktop clients                          | `Origin: elabox://app`, which no web page can send, then the E2EE handshake                         |
+| Path    | Serves                                                                  | Required                                                                                            |
+| ------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `/t/…`  | The built interface                                                     | The Tailscale address, and a `Host` that is one of this computer's own names, against DNS rebinding |
+| `/t/ws` | Plain JSON inside Tailscale's encryption (`plainWire()`, not `e2ee.ts`) | The same, plus the page's exact `Origin`                                                            |
+| `/ws`   | Desktop clients                                                         | `Origin: elabox://app`, which no web page can send, then the E2EE handshake                         |
 
 At most 8 connections may be undecided, for 10 seconds each.
 
@@ -78,7 +81,9 @@ Nothing is announced unasked.
 
 ## Cloudflare relay
 
-`packages/relay-worker` is one Worker with one SQLite-backed Durable Object, in the user's own account. It sees only the interface files and opaque frames. The host signs in with an Ed25519 challenge against a key pinned at deployment.
+`packages/relay-worker` is one Worker with one SQLite-backed Durable Object, in the user's own account. It sees only the interface files and opaque frames. The host signs in with an ECDSA P-384 challenge against a key pinned at deployment.
+
+When the interface is opened through the relay in a browser or iOS PWA (`https://<worker>/s/<url-key>/`), the Worker serves the JavaScript itself, so E2EE protects against passive recording and relay frame inspection; desktop clients run local code and do not trust the relay for code delivery.
 
 The host deploys it through the Cloudflare REST API, without `wrangler`. The API token exists only in the arguments of that call and is never stored, logged, or returned.
 

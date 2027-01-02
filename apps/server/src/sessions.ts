@@ -2,6 +2,7 @@ import {
   hostHandshake,
   isAssetRead,
   plainWire,
+  PROTOCOL_VERSION,
   randomKey,
   relayInit,
   relayStep,
@@ -232,11 +233,17 @@ export function createSessions(d: SessionsDeps) {
       if (!s.hs) {
         const hello = JSON.parse(data) as Hello;
         if (hello.t !== "hello" || typeof hello.commit !== "string") return hangUp(s);
+        if (hello.v !== PROTOCOL_VERSION) {
+          s.link.send(JSON.stringify({ t: "denied", reason: "protocol mismatch: update elabox" }));
+          return hangUp(s);
+        }
         s.hs = await hostHandshake(d.host, hello);
         s.invited = hello.invite === true;
         return s.link.send(JSON.stringify(s.hs.keys));
       }
-      const v = await s.hs.verify(JSON.parse(data) as Prove);
+      const hs = s.hs;
+      s.hs = undefined;
+      const v = await hs.verify(JSON.parse(data) as Prove);
       if (!isLive(s)) return;
       Object.assign(s, { device: v.device, name: v.name, sas: v.sas, wire: v.channel });
       s.link.send(JSON.stringify(v.accept));

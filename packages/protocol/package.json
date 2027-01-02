@@ -9,5 +9,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.2"
   }
 }
