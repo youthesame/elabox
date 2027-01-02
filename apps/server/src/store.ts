@@ -700,10 +700,14 @@ export class StateStore extends Sqlite {
   }
 
   createRelayIdentity(hostPrivate: Uint8Array, hostPublic: Uint8Array) {
-    this.sql("INSERT OR IGNORE INTO relay (id, host_private, host_public) VALUES (1, ?, ?)").run(
-      hostPrivate,
-      hostPublic,
-    );
+    this.tx(() => {
+      this.sql("INSERT OR REPLACE INTO relay (id, host_private, host_public) VALUES (1, ?, ?)").run(
+        hostPrivate,
+        hostPublic,
+      );
+      this.sql("DELETE FROM relay_device").run();
+      this.sql("DELETE FROM direct_invite").run();
+    });
   }
 
   /** A new endpoint (deploy) or none (disconnect): the SPA generation goes with the old one, the paired devices stay. */

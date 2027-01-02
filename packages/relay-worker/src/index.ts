@@ -129,7 +129,7 @@ export class RelayRoom {
     });
   }
 
-  /** Stage / commit SPA assets: an Ed25519 signature by the pinned host key over method, path, body hash and time. */
+  /** Stage / commit SPA assets: an ECDSA P-384 signature by the pinned host key over method, path, body hash and time. */
   private async host(req: Request, url: URL, rest: string): Promise<Response> {
     const body = new Uint8Array(await req.arrayBuffer());
     const ts = req.headers.get("x-elab-ts") ?? "";

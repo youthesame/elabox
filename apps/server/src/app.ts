@@ -23,6 +23,7 @@ import {
   allowedRemotely,
   extraFields,
   fingerprint as keyFingerprint,
+  importPrivate,
   initState as initKernel,
   isAssetRead,
   levelOf,
@@ -160,16 +161,14 @@ const CAS = new Set<RpcMethod>(["notes.save", "notes.append", "notes.setMeta", "
 
 /** The key every other device knows this host by, made once. */
 export async function hostIdentity(state: StateStore) {
-  if (!state.relay()) {
+  if (state.relay()?.hostPublic.byteLength !== 97) {
     const id = await newIdentity(true);
     const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", id.privateKey));
     state.createRelayIdentity(pkcs8, await rawPublic(id.publicKey));
   }
   const row = state.relay()!;
   return {
-    privateKey: await crypto.subtle.importKey("pkcs8", new Uint8Array(row.hostPrivate), { name: "Ed25519" }, false, [
-      "sign",
-    ]),
+    privateKey: await importPrivate(new Uint8Array(row.hostPrivate) as Bytes),
     publicKey: new Uint8Array(row.hostPublic) as Bytes,
   };
 }

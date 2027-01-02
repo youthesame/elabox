@@ -30,6 +30,7 @@ describe("relay host", () => {
     const root = tempWorkspace();
     const dir = join(root, "data");
     const seed = new StateStore(dir);
+    await hostIdentity(seed);
     seed.addDevice({ deviceId: "d1", name: "phone", publicKey: "pk", access: "read" });
     seed.close();
     const state = new StateStore(dir);

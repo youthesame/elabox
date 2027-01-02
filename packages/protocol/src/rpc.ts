@@ -384,7 +384,7 @@ export interface RelayStatus {
   workerUrl: string | null;
   connected: boolean;
   error: string | null;
-  /** `#<fingerprint>` of the host's Ed25519 identity. */
+  /** `#<fingerprint>` of the host's ECDSA P-384 identity. */
   fingerprint: string;
   /** `https://<worker>/s/<url-key>/#<fingerprint>` (the QR payload); `null` until deployed. */
   pairingUrl: string | null;

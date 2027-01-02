@@ -46,7 +46,7 @@ export interface DeployInput {
   slug: string;
   script: string;
   urlKey: string;
-  /** base64url Ed25519 public key of the host: the only key that may serve SPA generations or be the host socket. */
+  /** base64url ECDSA P-384 public key of the host: the only key that may serve SPA generations or be the host socket. */
   hostKey: string;
 }
 
